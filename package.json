@@ -38,7 +38,6 @@
     "@vercel/blob": "^2.4.0",
     "@vercel/speed-insights": "^1.2.0",
     "agentation": "^3.0.2",
-    "axios": "1.14.0",
     "class-variance-authority": "^0.7.0",
     "clsx": "^2.1.1",
     "cobe": "^2.0.1",
@@ -85,12 +84,11 @@
     "eslint-config-next": "^0.2.4",
     "postcss": "^8",
     "schema-dts": "^1.1.2",
-    "sharp": "^0.34.5",
+    "sharp": "^0.35.5",
     "tailwindcss": "^3.4.7",
     "typescript": "^5"
   },
   "overrides": {
-    "axios": "1.14.0",
     "@types/react": "19.0.7",
     "@types/react-dom": "19.0.3"
   }
