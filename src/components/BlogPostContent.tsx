@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { GetPostResult } from "@/types/content";
+import { toContentBlocks } from "@/lib/contentBlocks";
 import Link from "next/link";
 import Image from "next/image";
 import { getImageMeta } from "@/lib/imageManifest";
@@ -114,49 +115,6 @@ function ContentImage({ src, alt }: { src: string; alt: string }) {
   );
 }
 
-// 画像とキャプションを解決する。
-// キャプションの出所は 2 系統：
-//   1) CMS（Crepe 画像ブロック）→ markdown の title 属性に入る（例: ![1.33](url "説明")）
-//   2) 手書き markdown → 画像直後の同段落テキスト（![alt](url) のすぐ次の行）
-// Crepe は alt にアスペクト比の数値を入れるため、数値 alt は意味を持たないものとして扱う。
-function resolveImg(
-  img: Element,
-  trailing?: string
-): { img: Element; caption?: string; alt: string } {
-  const rawAlt = img.getAttribute("alt")?.trim() ?? "";
-  const title = img.getAttribute("title")?.trim();
-  const caption = trailing?.trim() || title || undefined;
-
-  const altIsRatio = rawAlt !== "" && Number.isFinite(Number(rawAlt));
-  const alt = altIsRatio ? (caption ?? "") : rawAlt;
-
-  return { img, caption, alt };
-}
-
-function extractImgEl(
-  block: ChildNode
-): { img: Element; caption?: string; alt: string } | null {
-  if (block.nodeName === "IMG") return resolveImg(block as Element);
-
-  if (block.nodeName === "P") {
-    const children = Array.from((block as Element).childNodes).filter(
-      (n) => !(n.nodeName === "#text" && !n.textContent?.trim())
-    );
-
-    if (children.length >= 1 && children[0].nodeName === "IMG") {
-      const trailing = children
-        .slice(1)
-        .map((n) => n.textContent)
-        .join("")
-        .trim();
-
-      return resolveImg(children[0] as Element, trailing);
-    }
-  }
-
-  return null;
-}
-
 export const PostContent = ({
   content,
   animate = true,
@@ -209,17 +167,11 @@ export const PostContent = ({
     ],
   });
 
-  const [contentBlocks, setContentBlocks] = useState<ChildNode[]>([]);
-
-  useEffect(() => {
-    const parser = new DOMParser();
-    const doc = parser.parseFromString(
-      sanitizedContent,
-      "text/html"
-    );
-
-    setContentBlocks(Array.from(doc.body.childNodes));
-  }, [sanitizedContent]);
+  // SSR でも本文を出すため、分割は useEffect ではなく描画中に同期で行う（contentBlocks.ts 参照）
+  const contentBlocks = useMemo(
+    () => toContentBlocks(sanitizedContent),
+    [sanitizedContent]
+  );
 
   useEffect(() => {
     document.querySelectorAll("pre code").forEach((el) => {
@@ -231,9 +183,6 @@ export const PostContent = ({
     <div className="blog-content mx-auto">
       <div className="blog-flow">
         {contentBlocks.map((block, index) => {
-          const imgData = extractImgEl(block);
-          const imgSrc = imgData?.img.getAttribute("src") ?? "";
-
           const blockClass =
             "prose prose-neutral mx-auto " +
             "prose-h1:text-2xl prose-h1:font-bold " +
@@ -242,26 +191,21 @@ export const PostContent = ({
 
           const inner = (
             <>
-              {imgData && imgSrc ? (
+              {block.kind === "image" && block.src ? (
                 <figure className="my-6">
-                  <ContentImage src={imgSrc} alt={imgData.alt} />
-                  {imgData.caption && (
+                  <ContentImage src={block.src} alt={block.alt} />
+                  {block.caption && (
                     <figcaption className="mt-2 text-center text-sm text-muted-foreground">
-                      {imgData.caption}
+                      {block.caption}
                     </figcaption>
                   )}
                 </figure>
-              ) : imgData && !imgSrc ? (
-                <p className="text-muted-foreground">{imgData.alt}</p>
-              ) : block.nodeName !== "#text" &&
-                block.nodeName !== "#comment" ? (
-                <div
-                  dangerouslySetInnerHTML={{
-                    __html: (block as Element).outerHTML,
-                  }}
-                />
+              ) : block.kind === "image" ? (
+                <p className="text-muted-foreground">{block.alt}</p>
+              ) : block.kind === "html" ? (
+                <div dangerouslySetInnerHTML={{ __html: block.html }} />
               ) : (
-                <p>{block.textContent}</p>
+                <p>{block.text}</p>
               )}
             </>
           );

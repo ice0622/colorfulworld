@@ -6,6 +6,7 @@ import { RelatedPosts } from "@/components/RelatedPosts";
 import { config } from "@/config";
 import { signOgImageUrl } from "@/lib/og-image";
 import { getPost, getRelatedPosts } from "@/lib/content";
+import { excerptFromHtml } from "@/lib/contentBlocks";
 import { notFound } from "next/navigation";
 import type { Metadata, ResolvingMetadata } from "next";
 import type { BlogPosting, WithContext } from "schema-dts";
@@ -22,15 +23,17 @@ export async function generateMetadata(
     return { title: "Not Found" };
   }
 
-  const { title, seoTitle, description, image } = result.post;
+  const { title, seoTitle, description, image, content } = result.post;
   // <title>/OG/Twitter は検索語入りの seoTitle を優先（未入力なら詩的タイトル）。
   // OG 画像カードのテキストは詩的タイトルのまま（ブランド感を保つ）。
   const metaTitle = seoTitle || title;
+  // description 未入力なら本文冒頭で補う（空だと検索結果の抜粋が関連記事カード等から拾われる）
+  const metaDescription = description || excerptFromHtml(content);
   const generatedOgImage = signOgImageUrl({ title, brand: config.blog.name });
 
   return {
     title: metaTitle,
-    description,
+    description: metaDescription,
     openGraph: {
       title: metaTitle,
       images: image ? [generatedOgImage, image] : [generatedOgImage],
