@@ -9,6 +9,10 @@ const nextConfig = {
   redirects: async () => {
     return [];
   },
+  // バイクナビの Web 画面（public/nav/ の静的ファイル。元は ice0622/playground の road-surface-map）
+  rewrites: async () => {
+    return [{ source: "/nav", destination: "/nav/index.html" }];
+  },
 };
 
 export default nextConfig;

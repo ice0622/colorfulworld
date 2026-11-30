@@ -8,6 +8,7 @@ export default auth((req) => {
   const path = req.nextUrl.pathname;
   const isAdmin = path.startsWith("/admin");
   const isLogin = path === "/admin/login";
+  const isNav = path === "/nav" || path.startsWith("/nav/");
 
   // 管理画面はログイン必須（未ログインは /admin/login へ）
   if (isAdmin && !isLogin && !req.auth) {
@@ -15,8 +16,8 @@ export default auth((req) => {
   }
 
   const response = NextResponse.next();
-  // vercel.app ドメインと /admin 配下は noindex
-  if (hostname.endsWith(".vercel.app") || isAdmin) {
+  // vercel.app ドメインと /admin・/nav（バイクナビ）配下は noindex
+  if (hostname.endsWith(".vercel.app") || isAdmin || isNav) {
     response.headers.set("X-Robots-Tag", "noindex");
   }
   return response;
