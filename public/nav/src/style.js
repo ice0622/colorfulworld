@@ -107,14 +107,19 @@ export function buildStyle(pal) {
 // The ride route. Passed sections gray, upcoming orange. Above place names, below road names
 const routeWidth = (add) => ["interpolate", ["exponential", 1.5], ["zoom"], 8, 3 + add, 12, 5 + add, 14, 7 + add, 16, 10 + add, 18, 15 + add];
 
-const lineOf = (coords) => ({ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: coords } });
-const endsOf = (coords) => ({
-  type: "FeatureCollection",
-  features: [
-    { type: "Feature", properties: { end: "start" }, geometry: { type: "Point", coordinates: coords[0] } },
-    { type: "Feature", properties: { end: "goal" }, geometry: { type: "Point", coordinates: coords[coords.length - 1] } },
-  ],
-});
+// An empty route (nothing searched yet) draws nothing
+const NONE = { type: "FeatureCollection", features: [] };
+const lineOf = (coords) => (coords.length < 2 ? NONE : { type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: coords } });
+const endsOf = (coords) =>
+  coords.length < 2
+    ? NONE
+    : {
+        type: "FeatureCollection",
+        features: [
+          { type: "Feature", properties: { end: "start" }, geometry: { type: "Point", coordinates: coords[0] } },
+          { type: "Feature", properties: { end: "goal" }, geometry: { type: "Point", coordinates: coords[coords.length - 1] } },
+        ],
+      };
 
 export function addRoute(map, coords, pal, color) {
   map.addSource("route", { type: "geojson", data: lineOf(coords) });
@@ -123,7 +128,6 @@ export function addRoute(map, coords, pal, color) {
   const before = "place-town";
   const layout = { "line-cap": "round", "line-join": "round" };
   map.addLayer({ id: "route-casing", type: "line", source: "route", layout, paint: { "line-color": pal.casing, "line-width": routeWidth(4) } }, before);
-  map.addLayer({ id: "route-passed", type: "line", source: "route", layout: { ...layout, visibility: "none" }, paint: { "line-color": pal.passed, "line-width": routeWidth(0) } }, before);
   map.addLayer({ id: "route-ahead", type: "line", source: "route-ahead", layout, paint: { "line-color": color, "line-width": routeWidth(0) } }, before);
   map.addLayer({
     id: "route-ends", type: "circle", source: "route-ends",
@@ -143,6 +147,3 @@ export function setRoute(map, coords) {
   map.getSource("route-ends").setData(endsOf(coords));
 }
 
-export function setRiding(map, on) {
-  map.setLayoutProperty("route-passed", "visibility", on ? "visible" : "none");
-}

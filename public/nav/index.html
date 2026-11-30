@@ -95,7 +95,7 @@
     font-size: 17px; font-weight: 800;
   }
   .start:not([data-show]) { transform: translateY(16px); }
-  .start svg { color: var(--route); flex: none; }
+  .start svg { flex: none; opacity: 0.75; }
   .start-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .start-km { margin-left: auto; font-weight: 700; opacity: 0.75; white-space: nowrap; }
 
@@ -106,48 +106,23 @@
   #compass:not([data-show]) { transform: scale(0.9); }
   #compass svg { transform: rotate(var(--bearing, 0deg)); }
 
-  /* ---- When riding: next curve ---- */
-  .turn {
-    position: fixed; z-index: 3; left: var(--gutter); top: calc(var(--safe-t) + var(--gutter));
-    display: flex; align-items: center; gap: 14px; padding: 8px 22px 8px 8px; border-radius: 22px;
-    min-width: 248px; /* keeps the panel width steady when the digit count changes */
-    --sev: var(--sev-straight);
-  }
-  .turn:not([data-show]) { transform: translateY(-12px); }
-  .turn[data-kind="curve"] { --sev: var(--sev-curve); }
-  .turn[data-kind="sharp"] { --sev: var(--sev-sharp); }
-  .turn[data-kind="hair"] { --sev: var(--sev-hair); }
-  .turn[data-kind="turn"] { --sev: var(--sev-turn); }
-  .turn-icon { width: 76px; height: 76px; border-radius: 16px; background: var(--sev); color: #fff; display: grid; place-items: center; transition: background-color 160ms ease; }
-  .turn-icon svg { width: 56px; height: 56px; }
-  .turn[data-dir="left"] .turn-icon svg { transform: scaleX(-1); }
-  .turn-icon g { display: none; }
-  .turn[data-kind="straight"] .straight, .turn[data-kind="curve"] .curve, .turn[data-kind="sharp"] .sharp, .turn[data-kind="hair"] .hair, .turn[data-kind="turn"] .junction { display: inline; }
-  .turn-dist { font-size: 46px; font-weight: 800; line-height: 1; letter-spacing: -0.02em; white-space: nowrap; }
-  .turn-dist small { font-size: 22px; font-weight: 700; margin-left: 3px; color: var(--muted); letter-spacing: 0; }
+  /* ---- Where I am ---- */
+  .me { width: 18px; height: 18px; border-radius: 50%; background: #1d6bf0; border: 3px solid #fff; box-shadow: 0 0 0 6px rgb(29 107 240 / 0.22); }
 
-  /* ---- When riding: bottom bar ---- */
-  .ridebar {
-    position: fixed; z-index: 3; left: var(--gutter); right: var(--gutter); bottom: calc(var(--gutter) + var(--safe-b));
-    margin: 0 auto; max-width: 480px; padding: 8px 8px 8px 18px; border-radius: 20px;
-    display: flex; align-items: center; gap: 14px;
+  /* ---- Location guidance: covers the app until the first position ---- */
+  .gate {
+    position: fixed; z-index: 10; inset: 0; padding: calc(var(--safe-t) + 32px) 32px calc(var(--safe-b) + 32px);
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; text-align: center;
+    background: var(--bg);
   }
-  .ridebar:not([data-show]) { transform: translateY(16px); }
-  .stat { display: grid; }
-  .stat span { font-size: 12px; font-weight: 700; color: var(--muted); }
-  .stat b { font-size: 24px; font-weight: 800; line-height: 1.1; white-space: nowrap; }
-  .stat b small { font-size: 14px; font-weight: 700; margin-left: 2px; color: var(--muted); }
-  .mult, .stop { flex: none; height: 52px; border-radius: 14px; font-weight: 800; white-space: nowrap; }
-  .mult { margin-left: auto; min-width: 52px; padding: 0 8px; background: var(--chip); }
-  .stop { padding: 0 16px; background: var(--invert); color: var(--invert-ink); }
-  .recenter {
-    position: fixed; z-index: 3; left: 50%; bottom: calc(var(--gutter) + var(--safe-b) + 84px); height: 48px; padding: 0 18px; border-radius: 999px;
-    display: flex; align-items: center; gap: 6px; font-weight: 800; transform: translateX(-50%);
-  }
-  .recenter:not([data-show]) { transform: translate(-50%, 8px); }
-
-  /* the rider's marker */
-  .rider svg { width: 36px; height: 36px; display: block; filter: drop-shadow(0 2px 3px rgb(0 0 0 / 0.35)); }
+  .gate:not([data-show]) { display: none; }
+  .gate-icon { position: relative; width: 88px; height: 88px; border-radius: 50%; display: grid; place-items: center; background: var(--chip); color: var(--text); }
+  .gate-icon svg { width: 40px; height: 40px; }
+  .gate[data-state="wait"] .gate-icon::after { content: ""; position: absolute; inset: -6px; border-radius: 50%; border: 3px solid var(--route); border-right-color: transparent; border-bottom-color: transparent; animation: spin 900ms linear infinite; }
+  .gate-title { margin: 6px 0 0; font-size: 20px; font-weight: 800; }
+  .gate-body { margin: 0; max-width: 320px; color: var(--muted); font-weight: 600; line-height: 1.6; }
+  .gate-retry { margin-top: 10px; height: 52px; padding: 0 28px; border-radius: 14px; font-weight: 800; background: var(--invert); color: var(--invert-ink); }
+  .gate[data-state="wait"] .gate-retry { visibility: hidden; }
 
   /* ---- Notices ---- */
   .toasts { position: fixed; z-index: 6; top: calc(var(--safe-t) + var(--gutter)); left: 50%; width: min(380px, calc(100vw - var(--gutter) * 2)); transform: translateX(-50%); display: grid; gap: 8px; pointer-events: none; }
@@ -163,7 +138,6 @@
   .maplibregl-ctrl-attrib a { color: inherit; }
 
   /* ---- Route search (top sheet; top so the phone keyboard does not cover it) ---- */
-  #search { bottom: calc(var(--gutter) + var(--safe-b) + 60px + 12px + 52px + 12px); }
   .plan {
     position: fixed; z-index: 4; left: var(--gutter); right: var(--gutter); top: calc(var(--safe-t) + var(--gutter));
     margin: 0 auto; max-width: 480px; padding: 6px 6px 6px 16px; border-radius: 20px;
@@ -248,7 +222,7 @@
   .plan[data-picking="from"] #row-to, .plan[data-picking="to"] #row-from { opacity: 0.4; }
 
   /* ---- Plan for the watch (bottom sheet) ---- */
-  #handoff { bottom: calc(var(--gutter) + var(--safe-b) + 60px + 12px + (52px + 12px) * 2); }
+  #handoff { bottom: calc(var(--gutter) + var(--safe-b) + 60px + 12px + 52px + 12px); }
   #handoff[aria-expanded="true"] { opacity: 0; pointer-events: none; }
   .watch {
     position: fixed; z-index: 4; left: var(--gutter); right: var(--gutter); bottom: calc(var(--gutter) + var(--safe-b));
@@ -286,20 +260,18 @@
   @media (prefers-reduced-motion: reduce) {
     .pressable:active { transform: none; }
     .shy, .toast { transition-property: opacity !important; }
-    .start, .turn, .ridebar, #compass, .toast, .plan, .pick, .watch, .plan-sub { transform: none !important; }
+    .start, #compass, .toast, .plan, .pick, .watch, .plan-sub { transform: none !important; }
     .plan-go[data-busy]::after { animation: pulse 1s ease-in-out infinite alternate; border-top-color: currentColor; }
     @keyframes pulse { from { opacity: 0.3; } }
     .ring[data-done] .ring-wave, .ring[data-done] .ring-fill { animation: none; }
-    .recenter { transform: translateX(-50%) !important; }
+    .gate[data-state="wait"] .gate-icon::after { animation: none; }
   }
 </style>
 </head>
 <body>
 <div id="map" aria-label="地図"></div>
 
-<!-- When stopped -->
 <button class="fab panel pressable shy" id="compass" aria-label="北を上にする"><svg viewBox="0 0 24 24"><path d="M12 3l4.5 9h-9z" fill="#e0262b"/><path d="M12 21l-4.5-9h9z" fill="currentColor" opacity=".4"/></svg></button>
-<button class="fab panel pressable shy" id="search" aria-label="経路を探す" aria-expanded="false" data-show><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M8 19h7.5a3.5 3.5 0 0 0 0-7h-7a3.5 3.5 0 0 1 0-7H16"/></svg></button>
 <form class="plan panel shy" id="plan" autocomplete="off" aria-label="経路を探す">
   <div class="plan-stops">
     <label class="plan-row" id="row-from"><span class="dot dot-from"></span><input id="plan-from" placeholder="現在地" enterkeyhint="next" aria-label="出発"></label>
@@ -335,32 +307,17 @@
   <ul class="watch-warn" id="watch-warn"></ul>
 </div>
 <button class="fab panel pressable shy" id="locate" aria-label="現在地" data-show><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>
-<button class="start pressable shy" id="ride-start" data-show>
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12-7.5a1 1 0 0 0 0-1.72l-12-7.5A1 1 0 0 0 7 4.5z"/></svg>
-  <span class="start-name" id="ride-name">走行デモ</span>
-  <span class="start-km num" id="ride-km"></span>
+<button class="start pressable shy" id="dest" aria-label="行き先を探す" aria-expanded="false" data-show>
+  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+  <span class="start-name" id="dest-name">行き先を探す</span>
+  <span class="start-km num" id="dest-km"></span>
 </button>
-
-<!-- When riding -->
-<div class="turn panel shy" id="turn" data-kind="straight" aria-live="off">
-  <div class="turn-icon">
-    <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <g class="straight"><path d="M24 41V9M14 19L24 9l10 10"/></g>
-      <g class="curve"><path d="M16 42V31c0-8 5-14 15-21M20 9h11v11"/></g>
-      <g class="sharp"><path d="M13 42V25c0-7 5-12 12-12h11M29 6l7 7-7 7"/></g>
-      <g class="hair"><path d="M12 42V20a10 10 0 0 1 20 0v19M25 32l7 7 7-7"/></g>
-      <g class="junction"><path d="M17 24V7" opacity=".4"/><path d="M17 42V24h17M27 17l7 7-7 7"/></g>
-    </svg>
-  </div>
-  <div class="turn-dist num" id="turn-dist">—</div>
+<div class="gate" id="gate" data-show data-state="wait" role="alertdialog" aria-labelledby="gate-title" aria-describedby="gate-body">
+  <span class="gate-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.4"/></svg></span>
+  <h1 class="gate-title" id="gate-title">現在地を探しています</h1>
+  <p class="gate-body" id="gate-body">このアプリは、いまいる所から経路を引きます</p>
+  <button class="gate-retry pressable" id="gate-retry">もう一度</button>
 </div>
-<div class="ridebar panel shy" id="ridebar" aria-label="走行デモ">
-  <div class="stat"><span>残り</span><b class="num" id="ride-left">—</b></div>
-  <div class="stat"><span>到着</span><b class="num" id="ride-eta">—</b></div>
-  <button class="mult pressable" id="ride-mult" aria-label="早送り">×4</button>
-  <button class="stop pressable" id="ride-stop">終える</button>
-</div>
-<button class="recenter panel pressable shy" id="recenter">追従に戻る</button>
 
 <div class="toasts" id="toasts" aria-live="polite"></div>
 

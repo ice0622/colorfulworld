@@ -1,11 +1,9 @@
-// Bike navigation prototype: a map of only water, roads and place names, with the route overlaid. The ride demo announces the next curve.
+// Bike navigation planner: a map of only water, roads and place names. Find a destination from where you are,
+// check the route, and send the plan to the watch (the watch guides the ride).
+// Nothing works without the current location, so the screen asks for it first and stays on that guidance until it has one.
 //
 //   ?theme=dark ... night palette (default is day; ignores the device setting so it stays readable in sunlight)
 //   ?perf       ... show the GPU name and frame rate at bottom left (to check the GPU is used on PC/phone)
-import data from "./data/hakone-izu.js";
-import branches from "./data/hakone-branches.js";
-import { routerTurns } from "./plan.js";
-import { createRide } from "./ride.js";
 import { bearing, distance } from "./geo.js";
 import { createHandoff } from "./handoff.js";
 import { findPlaces, parseLatLon, route as findRoute } from "./router.js";
@@ -21,23 +19,22 @@ const pal = PALETTES[theme];
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const show = (el, on) => (on ? (el.dataset.show = "") : delete el.dataset.show);
 
-// The route on screen: the bundled sample until one is searched
-let current = { name: data.ride.name, coords: data.ride.coords, goal: data.ride.marks[data.ride.marks.length - 1].name, length: data.ride.length };
+// The route on screen; null until one is searched. The bar at the bottom shows it and reopens the search
+let current = null;
 function showRouteName() {
-  $("ride-name").textContent = current.name;
-  $("ride-km").textContent = `${(current.length / 1000).toFixed(1)} km`;
+  $("dest-name").textContent = current ? current.goal : "行き先を探す";
+  $("dest-km").textContent = current ? `${(current.length / 1000).toFixed(1)} km` : "";
 }
 showRouteName();
 
 // ---- Map ----
 const boundsOf = (coords) => coords.reduce((b, c) => b.extend(c), new maplibregl.LngLatBounds());
 const ROUTE_PADDING = { top: 80, bottom: 170, left: 40, right: 80 };
-const routeBounds = boundsOf(data.ride.coords);
 const map = new maplibregl.Map({
   container: "map",
   style: buildStyle(pal),
-  bounds: routeBounds,
-  fitBoundsOptions: { padding: ROUTE_PADDING },
+  center: [137.7, 36.2], // Japan, until the first fix
+  zoom: 4.6,
   attributionControl: false,
   maxPitch: 70,
   fadeDuration: 200,
@@ -46,7 +43,7 @@ const map = new maplibregl.Map({
 map.addControl(
   new maplibregl.AttributionControl({
     compact: true,
-    customAttribution: '道すじ・脇道：<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>',
+    customAttribution: '道すじ：<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>',
   }),
   "top-right",
 );
@@ -62,73 +59,88 @@ map.on("error", (e) => {
 // ---- Plan for the watch (button above search; only for a searched route) ----
 const handoff = createHandoff({ toast, onOpen: () => openPlan(false) });
 
-// ---- Ride demo ----
-const idle = [$("ride-start"), $("locate"), $("search")];
+// Buttons shown when nothing else (choosing among candidates) has the screen
+const idle = [$("dest"), $("locate")];
 function showIdle(on) {
   for (const el of idle) show(el, on);
   handoff.showButton(on);
 }
-const ride = createRide({
-  map,
-  route: current,
-  turns: branches.turns,
-  toast,
-  reduceMotion,
-  onStart: () => {
-    openPlan(false);
-    showIdle(false);
-    show($("compass"), false);
-    // Attribution starts open; collapse it once the ride starts (the i at top right reopens it)
-    const attrib = document.querySelector(".maplibregl-ctrl-attrib");
-    attrib?.classList.remove("maplibregl-compact-show");
-    attrib?.removeAttribute("open");
-  },
-  onEnd: () => {
-    showIdle(true);
-    updateCompass();
-  },
-});
-$("ride-start").addEventListener("click", () => ride.start());
 
 // ---- Bearing (shown only when rotated) ----
 const compass = $("compass");
 function updateCompass() {
   compass.style.setProperty("--bearing", `${-map.getBearing()}deg`);
-  show(compass, !ride.active && (Math.abs(map.getBearing()) > 0.5 || map.getPitch() > 1));
+  show(compass, Math.abs(map.getBearing()) > 0.5 || map.getPitch() > 1);
 }
 map.on("rotate", updateCompass);
 map.on("pitch", updateCompass);
 compass.addEventListener("click", () => map.easeTo({ bearing: 0, pitch: 0, duration: reduceMotion ? 0 : 500 }));
 
-// ---- Current location ----
+// ---- Current location: required. Watched from the start; until the first fix a full-screen guidance covers the app ----
+const inApp = typeof window.Watch?.send === "function";
+const GATE = {
+  wait: ["現在地を探しています", "このアプリは、いまいる所から経路を引きます"],
+  denied: [
+    "位置情報を許可してください",
+    inApp
+      ? "スマホの「設定」→「アプリ」→「バイクナビ」→「権限」→「位置情報」を「アプリの使用中のみ許可」にしてから、「もう一度」を押してください"
+      : "アドレスバーの左のマーク（サイトの設定）から位置情報を「許可」にしてから、「もう一度」を押してください",
+  ],
+  off: ["現在地がわかりません", "スマホの位置情報（GPS）がオンになっているかを確かめて、「もう一度」を押してください"],
+};
+const gate = $("gate");
+function setGate(state) {
+  if (!state) return show(gate, false);
+  gate.dataset.state = state;
+  $("gate-title").textContent = GATE[state][0];
+  $("gate-body").textContent = GATE[state][1];
+  show(gate, true);
+}
+
+let fix = null; // { lat, lon, at }
 let me = null;
+let watchId = null;
+function onFix(pos) {
+  const first = !fix;
+  fix = { lat: pos.coords.latitude, lon: pos.coords.longitude, at: Date.now() };
+  const at = [fix.lon, fix.lat];
+  if (!me) {
+    const dot = document.createElement("div");
+    dot.className = "me";
+    me = new maplibregl.Marker({ element: dot });
+  }
+  me.setLngLat(at).addTo(map);
+  if (first) {
+    setGate(null);
+    map.jumpTo({ center: at, zoom: 14 });
+  }
+}
+function onFixError(err) {
+  // Once the app has a position, a lost fix only stops the dot moving
+  if (!fix) setGate(err.code === 1 ? "denied" : "off");
+}
+function startLocating() {
+  if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+  if (!navigator.geolocation) return setGate("off");
+  setGate("wait");
+  watchId = navigator.geolocation.watchPosition(onFix, onFixError, { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
+}
+$("gate-retry").addEventListener("click", startLocating);
+startLocating();
+
 $("locate").addEventListener("click", () => {
-  if (!navigator.geolocation) return toast("この端末では現在地を使えません");
-  navigator.geolocation.getCurrentPosition(
-    (pos) => {
-      const at = [pos.coords.longitude, pos.coords.latitude];
-      if (!me) {
-        const dot = document.createElement("div");
-        dot.style.cssText = "width:18px;height:18px;border-radius:50%;background:#1d6bf0;border:3px solid #fff;box-shadow:0 0 0 6px rgb(29 107 240 / .22)";
-        me = new maplibregl.Marker({ element: dot });
-      }
-      me.setLngLat(at).addTo(map);
-      map.flyTo({ center: at, zoom: 14, duration: reduceMotion ? 0 : 1400, essential: true });
-    },
-    (err) => toast("現在地を取得できませんでした", { body: err.code === 1 ? "位置情報の利用が許可されていません" : "しばらくしてから試してください" }),
-    { enableHighAccuracy: true, timeout: 10000 },
-  );
+  if (fix) map.flyTo({ center: [fix.lon, fix.lat], zoom: Math.max(map.getZoom(), 14), bearing: 0, pitch: 0, duration: reduceMotion ? 0 : 900, essential: true });
 });
 
 // ---- Route search: place names (or "lat,lon"); an empty start means the current location ----
 const plan = $("plan");
-const searchBtn = $("search");
+const searchBtn = $("dest");
 const goBtn = $("plan-go");
 function openPlan(on) {
   show(plan, on);
   searchBtn.setAttribute("aria-expanded", String(on));
   if (on) handoff.close();
-  if (on && !alt) setTimeout(() => (($("plan-from").value ? $("plan-to") : $("plan-from")).focus()), 50);
+  if (on && !alt) setTimeout(() => $("plan-to").focus(), 50); // the start defaults to where you are
   else document.activeElement?.blur?.();
   syncSub();
 }
@@ -142,21 +154,13 @@ $("plan-from").addEventListener("keydown", (e) => {
   }
 });
 
-const here = (opts = { enableHighAccuracy: true, timeout: 10000 }) =>
-  new Promise((resolve, reject) => {
-    if (!navigator.geolocation) return reject(new Error("この端末では現在地を使えません"));
-    navigator.geolocation.getCurrentPosition(
-      (p) => resolve({ lat: p.coords.latitude, lon: p.coords.longitude, name: "現在地" }),
-      (err) => reject(new Error(err.code === 1 ? "位置情報の利用が許可されていません" : "現在地を取得できませんでした")),
-      opts,
-    );
-  });
-// Rough position to rank a typed start by: a recent fix, else the map center
-const roughlyHere = () =>
-  here({ maximumAge: 600_000, timeout: 3000 }).catch(() => {
-    const c = map.getCenter();
-    return { lat: c.lat, lon: c.lng };
-  });
+// The watched position (the screen can't be used without one)
+const here = async () => {
+  if (!fix) throw new Error("現在地がまだわかりません");
+  return { lat: fix.lat, lon: fix.lon, name: "現在地" };
+};
+// Position to rank a typed start by
+const roughlyHere = async () => (fix ? { lat: fix.lat, lon: fix.lon } : { lat: map.getCenter().lat, lon: map.getCenter().lng });
 
 // ---- Choosing among same-named places, as car navigation does: numbered pins on the map + a list with direction and distance ----
 const FAR = 300_000; // m; candidates this far from the reference show their distance in red
@@ -274,7 +278,6 @@ const hm = (s) => (s < 3600 ? `${Math.round(s / 60)}分` : `${Math.floor(s / 360
 async function drawRoute(from, to) {
   const r = await findRoute([from, to]);
   current = { name: `${from.name} → ${to.name}`, coords: r.coords, goal: to.name, length: r.length };
-  ride.setRoute(current, routerTurns(r.coords, r.turns));
   handoff.setRoute({ name: current.name, coords: r.coords, turns: r.turns });
   if (map.getSource("route")) setRoute(map, r.coords); // otherwise drawn on load
   showRouteName();
@@ -298,7 +301,7 @@ async function drawRoute(from, to) {
 // A search goes straight to the nearest match; the others are one tap away ("他の候補")
 plan.addEventListener("submit", async (e) => {
   e.preventDefault();
-  if ("busy" in goBtn.dataset || ride.active || picking) return;
+  if ("busy" in goBtn.dataset || picking) return;
   const fromQ = $("plan-from").value.trim();
   const toQ = $("plan-to").value.trim();
   if (!toQ) return $("plan-to").focus();
@@ -317,7 +320,7 @@ plan.addEventListener("submit", async (e) => {
 
 const altBtn = $("alt");
 altBtn.addEventListener("click", async () => {
-  if (!alt || "busy" in altBtn.dataset || ride.active || picking) return;
+  if (!alt || "busy" in altBtn.dataset || picking) return;
   altBtn.dataset.busy = "";
   try {
     const places = await findPlaces(alt.q, { near: alt.from, wide: true });
@@ -335,7 +338,7 @@ altBtn.addEventListener("click", async () => {
 });
 
 map.on("load", () => {
-  addRoute(map, current.coords, pal, getComputedStyle(document.documentElement).getPropertyValue("--route").trim());
+  addRoute(map, current?.coords ?? [], pal, getComputedStyle(document.documentElement).getPropertyValue("--route").trim());
 });
 
 // ---- ?perf: GPU name and frame rate ----
