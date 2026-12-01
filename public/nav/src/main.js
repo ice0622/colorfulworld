@@ -19,17 +19,12 @@ const pal = PALETTES[theme];
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const show = (el, on) => (on ? (el.dataset.show = "") : delete el.dataset.show);
 
-// The route on screen; null until one is searched. The bar at the bottom shows it and reopens the search
+// The route on screen; null until one is searched
 let current = null;
-function showRouteName() {
-  $("dest-name").textContent = current ? current.goal : "行き先を探す";
-  $("dest-km").textContent = current ? `${(current.length / 1000).toFixed(1)} km` : "";
-}
-showRouteName();
 
 // ---- Map ----
 const boundsOf = (coords) => coords.reduce((b, c) => b.extend(c), new maplibregl.LngLatBounds());
-const ROUTE_PADDING = { top: 80, bottom: 170, left: 40, right: 80 };
+const ROUTE_PADDING = { top: 80, bottom: 90, left: 40, right: 80 };
 const map = new maplibregl.Map({
   container: "map",
   style: buildStyle(pal),
@@ -45,7 +40,7 @@ map.addControl(
     compact: true,
     customAttribution: '道すじ：<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>',
   }),
-  "top-right",
+  "bottom-left", // the search sheet holds the top
 );
 
 // If background tiles fail to load (e.g. no signal), notify once
@@ -56,14 +51,14 @@ map.on("error", (e) => {
   toast("背景の地図を読み込めませんでした", { body: "走る道すじだけを表示しています" });
 });
 
-// ---- Plan for the watch (button above search; only for a searched route) ----
+// ---- Plan for the watch (opened by the go button once a route is drawn) ----
 const handoff = createHandoff({ toast, onOpen: () => openPlan(false) });
 
 // Buttons shown when nothing else (choosing among candidates) has the screen
-const idle = [$("dest"), $("locate")];
+const idle = [$("locate")];
 function showIdle(on) {
   for (const el of idle) show(el, on);
-  handoff.showButton(on);
+  if (!on) handoff.close();
 }
 
 // ---- Bearing (shown only when rotated) ----
@@ -113,6 +108,10 @@ function onFix(pos) {
   if (first) {
     setGate(null);
     map.jumpTo({ center: at, zoom: 14 });
+    // The attribution starts open; fold it to the i so it doesn't sit under the buttons (the i reopens it)
+    const attrib = document.querySelector(".maplibregl-ctrl-attrib");
+    attrib?.classList.remove("maplibregl-compact-show");
+    attrib?.removeAttribute("open");
   }
 }
 function onFixError(err) {
@@ -132,19 +131,22 @@ $("locate").addEventListener("click", () => {
   if (fix) map.flyTo({ center: [fix.lon, fix.lat], zoom: Math.max(map.getZoom(), 14), bearing: 0, pitch: 0, duration: reduceMotion ? 0 : 900, essential: true });
 });
 
-// ---- Route search: place names (or "lat,lon"); an empty start means the current location ----
+// ---- Route search (always at the top): place names (or "lat,lon"); an empty start means the current location ----
+// The go button searches; once a route is drawn it turns into the start mark and opens the send-to-watch sheet.
 const plan = $("plan");
-const searchBtn = $("dest");
 const goBtn = $("plan-go");
 function openPlan(on) {
-  show(plan, on);
-  searchBtn.setAttribute("aria-expanded", String(on));
-  if (on) handoff.close();
-  if (on && !alt) setTimeout(() => $("plan-to").focus(), 50); // the start defaults to where you are
-  else document.activeElement?.blur?.();
+  if (on) {
+    handoff.close();
+    setTimeout(() => $("plan-to").focus(), 50); // the start defaults to where you are
+  } else document.activeElement?.blur?.();
   syncSub();
 }
-searchBtn.addEventListener("click", () => openPlan(!("show" in plan.dataset)));
+function setReady(on) {
+  if (on) goBtn.dataset.ready = "";
+  else delete goBtn.dataset.ready;
+  goBtn.setAttribute("aria-label", on ? "ナビを始める（時計に送る）" : "経路を引く");
+}
 map.on("click", () => !picking && openPlan(false));
 document.addEventListener("keydown", (e) => e.key === "Escape" && (picking ? picking.cancel() : (openPlan(false), handoff.close())));
 $("plan-from").addEventListener("keydown", (e) => {
@@ -264,6 +266,7 @@ for (const id of ["plan-from", "plan-to"]) {
   $(id).addEventListener("focus", () => picking?.cancel());
   $(id).addEventListener("input", () => {
     alt = null;
+    setReady(false);
     syncSub();
   });
 }
@@ -271,7 +274,7 @@ for (const id of ["plan-from", "plan-to"]) {
 // ---- Under the search sheet: where the destination went, the trip, and "other candidates" ----
 const sub = $("plan-sub");
 function syncSub() {
-  show(sub, "show" in plan.dataset && !!alt?.trip && !picking);
+  show(sub, !!alt?.trip && !picking);
 }
 const hm = (s) => (s < 3600 ? `${Math.round(s / 60)}分` : `${Math.floor(s / 3600)}時間${Math.round((s % 3600) / 60)}分`);
 
@@ -280,8 +283,8 @@ async function drawRoute(from, to) {
   current = { name: `${from.name} → ${to.name}`, coords: r.coords, goal: to.name, length: r.length };
   handoff.setRoute({ name: current.name, coords: r.coords, turns: r.turns });
   if (map.getSource("route")) setRoute(map, r.coords); // otherwise drawn on load
-  showRouteName();
   showIdle(true);
+  setReady(true);
   // The search sheet stays open with the result under it; the map shows the route below them
   const trip = `${(r.length / 1000).toFixed(1)} km · ${hm(r.time)}${r.highway ? " · 高速あり" : ""}${r.toll ? " · 有料あり" : ""}`;
   if (alt) {
@@ -294,7 +297,7 @@ async function drawRoute(from, to) {
     openPlan(false);
     toast(current.name, { body: trip });
   }
-  const top = "show" in plan.dataset ? sub.getBoundingClientRect().bottom + 30 : ROUTE_PADDING.top;
+  const top = ("show" in sub.dataset ? sub : plan).getBoundingClientRect().bottom + 30;
   map.fitBounds(boundsOf(r.coords), { padding: { ...ROUTE_PADDING, top }, duration: reduceMotion ? 0 : 900 });
 }
 
@@ -302,6 +305,7 @@ async function drawRoute(from, to) {
 plan.addEventListener("submit", async (e) => {
   e.preventDefault();
   if ("busy" in goBtn.dataset || picking) return;
+  if ("ready" in goBtn.dataset) return handoff.open();
   const fromQ = $("plan-from").value.trim();
   const toQ = $("plan-to").value.trim();
   if (!toQ) return $("plan-to").focus();

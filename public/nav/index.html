@@ -86,23 +86,11 @@
   .shy { transition: transform 280ms var(--ease-out), opacity 200ms ease; }
   .shy:not([data-show]) { opacity: 0; pointer-events: none; transition-duration: 180ms, 140ms; }
 
-  /* ---- When stopped ---- */
-  .start {
-    position: fixed; z-index: 2; left: var(--gutter); right: var(--gutter); bottom: calc(var(--gutter) + var(--safe-b));
-    margin: 0 auto; max-width: 480px; height: 60px; padding: 0 20px; border-radius: 18px;
-    display: flex; align-items: center; gap: 12px;
-    background: var(--invert); color: var(--invert-ink); box-shadow: var(--shadow);
-    font-size: 17px; font-weight: 800;
-  }
-  .start:not([data-show]) { transform: translateY(16px); }
-  .start svg { flex: none; opacity: 0.75; }
-  .start-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .start-km { margin-left: auto; font-weight: 700; opacity: 0.75; white-space: nowrap; }
 
   .fab { position: fixed; z-index: 2; right: var(--gutter); width: 52px; height: 52px; border-radius: 16px; display: grid; place-items: center; color: var(--text); }
   .fab svg { width: 24px; height: 24px; }
-  #locate { bottom: calc(var(--gutter) + var(--safe-b) + 60px + 12px); }
-  #compass { top: calc(var(--safe-t) + var(--gutter) + 40px); }
+  #locate { bottom: calc(var(--gutter) + var(--safe-b)); }
+  #compass { bottom: calc(var(--gutter) + var(--safe-b) + 52px + 12px); }
   #compass:not([data-show]) { transform: scale(0.9); }
   #compass svg { transform: rotate(var(--bearing, 0deg)); }
 
@@ -133,7 +121,7 @@
   .toast-body { display: block; font-size: 13px; color: var(--muted); }
 
   /* ---- Attribution (i at top right) ---- */
-  .maplibregl-ctrl-top-right { top: calc(var(--safe-t) + var(--gutter) - 10px); right: calc(var(--gutter) - 10px); }
+  .maplibregl-ctrl-bottom-left { bottom: calc(var(--safe-b) + var(--gutter) - 10px); left: calc(var(--gutter) - 10px); }
   .maplibregl-ctrl-attrib { background: var(--panel) !important; color: var(--muted); font-size: 10px; }
   .maplibregl-ctrl-attrib a { color: inherit; }
 
@@ -154,7 +142,13 @@
   .dot-from { background: var(--panel); border: 3px solid var(--route); }
   .dot-to { background: var(--text); }
   .plan-go { position: relative; flex: none; width: 56px; height: 100px; border-radius: 16px; display: grid; place-items: center; background: var(--invert); color: var(--invert-ink); }
-  .plan-go svg { width: 26px; height: 26px; transition: opacity 120ms ease; }
+  .plan-go { transition: transform 160ms var(--ease-out), background-color 200ms ease; }
+  .plan-go svg { grid-area: 1 / 1; width: 26px; height: 26px; transition: opacity 160ms ease, transform 240ms var(--ease-out); }
+  /* After a route is drawn the arrow turns into the start mark; pressing again opens the send-to-watch sheet */
+  .plan-go .go-start { opacity: 0; transform: scale(0.6) rotate(-40deg); }
+  .plan-go[data-ready] { background: var(--route); color: #fff; }
+  .plan-go[data-ready] .go-search { opacity: 0; transform: scale(0.6) rotate(40deg); }
+  .plan-go[data-ready] .go-start { opacity: 1; transform: none; }
   .plan-go[data-busy] svg { opacity: 0; }
   .plan-go[data-busy]::after { content: ""; position: absolute; width: 22px; height: 22px; border-radius: 50%; border: 2.5px solid currentColor; border-top-color: transparent; animation: spin 800ms linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
@@ -222,8 +216,6 @@
   .plan[data-picking="from"] #row-to, .plan[data-picking="to"] #row-from { opacity: 0.4; }
 
   /* ---- Plan for the watch (bottom sheet) ---- */
-  #handoff { bottom: calc(var(--gutter) + var(--safe-b) + 60px + 12px + 52px + 12px); }
-  #handoff[aria-expanded="true"] { opacity: 0; pointer-events: none; }
   .watch {
     position: fixed; z-index: 4; left: var(--gutter); right: var(--gutter); bottom: calc(var(--gutter) + var(--safe-b));
     margin: 0 auto; max-width: 480px; padding: 6px 6px 12px; border-radius: 20px; display: grid; gap: 8px;
@@ -260,7 +252,8 @@
   @media (prefers-reduced-motion: reduce) {
     .pressable:active { transform: none; }
     .shy, .toast { transition-property: opacity !important; }
-    .start, #compass, .toast, .plan, .pick, .watch, .plan-sub { transform: none !important; }
+    #compass, .toast, .plan, .pick, .watch, .plan-sub { transform: none !important; }
+    .plan-go svg { transform: none !important; }
     .plan-go[data-busy]::after { animation: pulse 1s ease-in-out infinite alternate; border-top-color: currentColor; }
     @keyframes pulse { from { opacity: 0.3; } }
     .ring[data-done] .ring-wave, .ring[data-done] .ring-fill { animation: none; }
@@ -272,12 +265,12 @@
 <div id="map" aria-label="地図"></div>
 
 <button class="fab panel pressable shy" id="compass" aria-label="北を上にする"><svg viewBox="0 0 24 24"><path d="M12 3l4.5 9h-9z" fill="#e0262b"/><path d="M12 21l-4.5-9h9z" fill="currentColor" opacity=".4"/></svg></button>
-<form class="plan panel shy" id="plan" autocomplete="off" aria-label="経路を探す">
+<form class="plan panel shy" id="plan" data-show autocomplete="off" aria-label="経路を探す">
   <div class="plan-stops">
     <label class="plan-row" id="row-from"><span class="dot dot-from"></span><input id="plan-from" placeholder="現在地" enterkeyhint="next" aria-label="出発"></label>
     <label class="plan-row" id="row-to"><span class="dot dot-to"></span><input id="plan-to" placeholder="到着" enterkeyhint="go" aria-label="到着"></label>
   </div>
-  <button class="plan-go pressable" id="plan-go" aria-label="経路を引く"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+  <button class="plan-go pressable" id="plan-go" aria-label="経路を引く"><svg class="go-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg><svg class="go-start" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7.5 17.5L12 16.5l-7.5 4z"/></svg></button>
 </form>
 <div class="plan-sub panel shy" id="plan-sub">
   <span class="dot dot-to"></span>
@@ -291,7 +284,6 @@
     <button class="pick-ok pressable" id="pick-ok" aria-label="ここに決める"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>
   </div>
 </div>
-<button class="fab panel pressable shy" id="handoff" aria-label="時計に渡す計画" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="6"/><path d="M12 9.5V12l1.5 1.5M9 6.7 9.6 2.5h4.8l.6 4.2M9 17.3l.6 4.2h4.8l.6-4.2"/></svg></button>
 <div class="watch panel shy" id="watch" role="dialog" aria-label="時計に渡す計画">
   <div class="watch-head">
     <div class="watch-text"><small>時計に渡す計画</small><b id="watch-name"></b></div>
@@ -307,11 +299,6 @@
   <ul class="watch-warn" id="watch-warn"></ul>
 </div>
 <button class="fab panel pressable shy" id="locate" aria-label="現在地" data-show><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>
-<button class="start pressable shy" id="dest" aria-label="行き先を探す" aria-expanded="false" data-show>
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
-  <span class="start-name" id="dest-name">行き先を探す</span>
-  <span class="start-km num" id="dest-km"></span>
-</button>
 <div class="gate" id="gate" data-show data-state="wait" role="alertdialog" aria-labelledby="gate-title" aria-describedby="gate-body">
   <span class="gate-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.4"/></svg></span>
   <h1 class="gate-title" id="gate-title">現在地を探しています</h1>

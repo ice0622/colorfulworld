@@ -33,7 +33,6 @@ const backOut = (x) => 1 + 2.2 * Math.pow(x - 1, 3) + 1.2 * Math.pow(x - 1, 2);
 
 /** opts: { toast, onOpen } (onOpen: close other sheets) */
 export function createHandoff({ toast, onOpen }) {
-  const btn = $("handoff");
   const sheet = $("watch");
   const facts = $("watch-facts");
   const status = $("watch-status");
@@ -225,8 +224,8 @@ export function createHandoff({ toast, onOpen }) {
   });
 
   function open(on) {
+    if (on && !route) return;
     show(sheet, on);
-    btn.setAttribute("aria-expanded", String(on));
     if (!on) {
       cancelAnimationFrame(raf);
       raf = 0;
@@ -246,7 +245,6 @@ export function createHandoff({ toast, onOpen }) {
     if (!raf) raf = requestAnimationFrame(frame);
   }
 
-  btn.addEventListener("click", () => open(!("show" in sheet.dataset)));
   $("watch-close").addEventListener("click", () => open(false));
 
   return {
@@ -257,11 +255,7 @@ export function createHandoff({ toast, onOpen }) {
       job = null;
       route = r;
     },
-    /** Show or hide the button (hidden while riding and when there is no searched route) */
-    showButton(on) {
-      show(btn, on && !!route);
-      if (!on) open(false);
-    },
+    open: () => open(true),
     close: () => open(false),
   };
 }
