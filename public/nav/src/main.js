@@ -4,11 +4,12 @@
 //
 //   ?theme=dark ... night palette (default is day; ignores the device setting so it stays readable in sunlight)
 //   ?perf       ... show the GPU name and frame rate at bottom left (to check the GPU is used on PC/phone)
-import { bearing, distance } from "./geo.js";
+import { bearing, distance, measure, nearestOnLine, pointAt, slice } from "./geo.js";
 import { createHandoff } from "./handoff.js";
-import { findPlaces, parseLatLon, route as findRoute } from "./router.js";
-import { addRoute, buildStyle, PALETTES, setRoute } from "./style.js";
+import { findPlaces, parseLatLon, route as findRoute, townAt } from "./router.js";
+import { addRoute, buildStyle, PALETTES, setAhead, setRoute } from "./style.js";
 import { toast } from "./toast.js";
+import { confetti } from "./confetti.js";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -52,7 +53,7 @@ map.on("error", (e) => {
 });
 
 // ---- Plan for the watch (opened by the go button once a route is drawn) ----
-const handoff = createHandoff({ toast, onOpen: () => openPlan(false) });
+const handoff = createHandoff({ toast, onOpen: () => openPlan(false), onDone: () => current && startNav() });
 
 // Buttons shown when nothing else (choosing among candidates) has the screen
 const idle = [$("locate")];
@@ -65,7 +66,7 @@ function showIdle(on) {
 const compass = $("compass");
 function updateCompass() {
   compass.style.setProperty("--bearing", `${-map.getBearing()}deg`);
-  show(compass, Math.abs(map.getBearing()) > 0.5 || map.getPitch() > 1);
+  show(compass, !nav && (Math.abs(map.getBearing()) > 0.5 || map.getPitch() > 1)); // navigating turns the map on purpose
 }
 map.on("rotate", updateCompass);
 map.on("pitch", updateCompass);
@@ -73,38 +74,55 @@ compass.addEventListener("click", () => map.easeTo({ bearing: 0, pitch: 0, durat
 
 // ---- Current location: required. Watched from the start; until the first fix a full-screen guidance covers the app ----
 const inApp = typeof window.Watch?.send === "function";
+// Words only where the rider must act (DESIGN.md): waiting shows just the pin and the spinner
 const GATE = {
-  wait: ["現在地を探しています", "このアプリは、いまいる所から経路を引きます"],
-  denied: [
-    "位置情報を許可してください",
-    inApp
-      ? "スマホの「設定」→「アプリ」→「バイクナビ」→「権限」→「位置情報」を「アプリの使用中のみ許可」にしてから、「もう一度」を押してください"
-      : "アドレスバーの左のマーク（サイトの設定）から位置情報を「許可」にしてから、「もう一度」を押してください",
-  ],
-  off: ["現在地がわかりません", "スマホの位置情報（GPS）がオンになっているかを確かめて、「もう一度」を押してください"],
+  wait: ["", ""],
+  denied: ["位置情報を許可", inApp ? "設定 › アプリ › バイクナビ › 権限 › 位置情報" : "アドレスバーの左のマーク › 位置情報 › 許可"],
+  off: ["GPS をオン", ""],
 };
 const gate = $("gate");
 function setGate(state) {
   if (!state) return show(gate, false);
   gate.dataset.state = state;
   $("gate-title").textContent = GATE[state][0];
+  gate.setAttribute("aria-label", GATE[state][0] || "現在地を探しています");
   $("gate-body").textContent = GATE[state][1];
   show(gate, true);
 }
 
 let fix = null; // { lat, lon, at }
-let me = null;
+// Where I am: a dot, or while navigating an arrow lying on the map and pointing the way
+let meDot = null;
+let meArrow = null;
+function placeMe() {
+  if (!fix) return;
+  const at = [fix.lon, fix.lat];
+  if (!meDot) {
+    const dot = document.createElement("div");
+    dot.className = "me";
+    meDot = new maplibregl.Marker({ element: dot });
+    const arrow = document.createElement("div");
+    arrow.className = "me-arrow";
+    arrow.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l7.5 18L12 16.5l-7.5 4z" fill="#1d6bf0" stroke="#fff" stroke-width="1.8" stroke-linejoin="round"/></svg>';
+    meArrow = new maplibregl.Marker({ element: arrow, rotationAlignment: "map", pitchAlignment: "map" });
+  }
+  if (nav) {
+    meDot.remove();
+    meArrow.setLngLat(at).setRotation(nav.heading ?? 0).addTo(map);
+  } else {
+    meArrow.remove();
+    meDot.setLngLat(at).addTo(map);
+  }
+}
+let sim = null; // timer of the simulated ride on localhost
 let watchId = null;
 function onFix(pos) {
   const first = !fix;
   fix = { lat: pos.coords.latitude, lon: pos.coords.longitude, at: Date.now() };
   const at = [fix.lon, fix.lat];
-  if (!me) {
-    const dot = document.createElement("div");
-    dot.className = "me";
-    me = new maplibregl.Marker({ element: dot });
-  }
-  me.setLngLat(at).addTo(map);
+  updateNav(false);
+  placeMe();
+  nameHere();
   if (first) {
     setGate(null);
     map.jumpTo({ center: at, zoom: 14 });
@@ -114,6 +132,17 @@ function onFix(pos) {
     attrib?.removeAttribute("open");
   }
 }
+// The start row says which town "現在地" is ("現在地（日田市）"); looked up again only after moving a few km
+let townFix = null;
+async function nameHere() {
+  if (townFix && distance([townFix.lon, townFix.lat], [fix.lon, fix.lat]) < 3000) return;
+  townFix = fix;
+  let town = "";
+  try {
+    town = await townAt(fix);
+  } catch {} // offline: plain "現在地"
+  $("plan-from").placeholder = town ? `現在地（${town}）` : "現在地";
+}
 function onFixError(err) {
   // Once the app has a position, a lost fix only stops the dot moving
   if (!fix) setGate(err.code === 1 ? "denied" : "off");
@@ -122,24 +151,30 @@ function startLocating() {
   if (watchId !== null) navigator.geolocation.clearWatch(watchId);
   if (!navigator.geolocation) return setGate("off");
   setGate("wait");
-  watchId = navigator.geolocation.watchPosition(onFix, onFixError, { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
+  // Real fixes are ignored while a local ride is simulated (below)
+  watchId = navigator.geolocation.watchPosition((p) => !sim && onFix(p), onFixError, { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
 }
 $("gate-retry").addEventListener("click", startLocating);
 startLocating();
 
 $("locate").addEventListener("click", () => {
+  if (nav) return ((nav.follow = true), updateNav(true)); // back to the whole way ahead
   if (fix) map.flyTo({ center: [fix.lon, fix.lat], zoom: Math.max(map.getZoom(), 14), bearing: 0, pitch: 0, duration: reduceMotion ? 0 : 900, essential: true });
 });
 
 // ---- Route search (always at the top): place names (or "lat,lon"); an empty start means the current location ----
-// The go button searches; once a route is drawn it turns into the start mark and opens the send-to-watch sheet.
+// The go button searches; once a route is drawn it turns into the start mark, which starts the ride:
+// the sheet below builds the plan and sends it to the watch.
 const plan = $("plan");
 const goBtn = $("plan-go");
 function openPlan(on) {
   if (on) {
     handoff.close();
     setTimeout(() => $("plan-to").focus(), 50); // the start defaults to where you are
-  } else document.activeElement?.blur?.();
+  } else {
+    document.activeElement?.blur?.();
+    if (nav) showNavBar(true); // leaving the search while navigating goes back to the bar
+  }
   syncSub();
 }
 function setReady(on) {
@@ -175,7 +210,7 @@ const arrow = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><
 const esc = (t) => String(t).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
 // While choosing, the route on screen belongs to the current destination; hide it when another place is selected
-const ROUTE_LAYERS = ["route-casing", "route-ahead", "route-ends"];
+const ROUTE_LAYERS = ["route-casing", "route-passed", "route-ahead", "route-ends"];
 function showRouteLayers(on) {
   for (const id of ROUTE_LAYERS) if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", on ? "visible" : "none");
 }
@@ -252,7 +287,9 @@ function pick(places, ref, which, now) {
     }
     picking.select = select;
     select(sel, false);
-    frame(places.map(ll).concat(ref ? [ll(ref)] : []), 14);
+    // First view: everything up to the second farthest from ref (the farthest one alone would zoom far out)
+    const near = ref && places.length >= 2 ? [...places].sort((a, b) => distance(ll(ref), ll(a)) - distance(ll(ref), ll(b))).slice(0, -1) : places;
+    frame(near.map(ll).concat(ref ? [ll(ref)] : []), 14);
   });
 }
 $("pick-list").addEventListener("click", (e) => {
@@ -274,13 +311,15 @@ for (const id of ["plan-from", "plan-to"]) {
 // ---- Under the search sheet: where the destination went, the trip, and "other candidates" ----
 const sub = $("plan-sub");
 function syncSub() {
-  show(sub, !!alt?.trip && !picking);
+  show(sub, !!alt?.trip && !picking && "show" in plan.dataset);
 }
 const hm = (s) => (s < 3600 ? `${Math.round(s / 60)}分` : `${Math.floor(s / 3600)}時間${Math.round((s % 3600) / 60)}分`);
 
 async function drawRoute(from, to) {
   const r = await findRoute([from, to]);
-  current = { name: `${from.name} → ${to.name}`, coords: r.coords, goal: to.name, length: r.length };
+  // A new route while navigating ends the old ride; the start button begins the new one
+  if (nav) (nav = null), show(navbar, false), show($("arrive"), false), show(plan, true), map.setPadding({ top: 0, bottom: 0, left: 0, right: 0 }), updateCompass();
+  current = { name: `${from.name} → ${to.name}`, coords: r.coords, goal: to.name, length: r.length, time: r.time };
   handoff.setRoute({ name: current.name, coords: r.coords, turns: r.turns });
   if (map.getSource("route")) setRoute(map, r.coords); // otherwise drawn on load
   showIdle(true);
@@ -305,7 +344,7 @@ async function drawRoute(from, to) {
 plan.addEventListener("submit", async (e) => {
   e.preventDefault();
   if ("busy" in goBtn.dataset || picking) return;
-  if ("ready" in goBtn.dataset) return handoff.open();
+  if ("ready" in goBtn.dataset) return handoff.start(); // the ride starts once the watch has it (onDone)
   const fromQ = $("plan-from").value.trim();
   const toQ = $("plan-to").value.trim();
   if (!toQ) return $("plan-to").focus();
@@ -340,6 +379,133 @@ altBtn.addEventListener("click", async () => {
     delete altBtn.dataset.busy;
   }
 });
+
+// ---- Navigating (after the start button): a tilted, heading-up view that follows me, like car navigation,
+// with distance left and arrival time. The watch does the turn-by-turn; the phone is for checking and searching again. ----
+const navbar = $("navbar");
+let nav = null; // { line, time, s, follow }
+const NAV_PITCH = 60;
+const NAV_ZOOM = 16;
+function showNavBar(on) {
+  show(navbar, on);
+  show(plan, !on);
+  syncSub();
+}
+function startNav() {
+  nav = { line: measure(current.coords), time: current.time, s: 0, follow: true, startedAt: Date.now(), goal: current.goal, arrived: null };
+  $("nav-goal").textContent = current.goal;
+  showNavBar(true);
+  updateNav(true);
+  placeMe();
+  simulate(true);
+}
+// On localhost the position never moves, so after the start the ride is simulated along the route,
+// reaching the end in about a minute (at least 50 m each second), to check the navigating view and the arrival. ?real turns it off
+const LOCAL = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) && !params.has("real");
+function simulate(on) {
+  clearInterval(sim);
+  sim = null;
+  if (!on || !LOCAL || !nav) return;
+  const line = nav.line;
+  const step = Math.max(50, line.length / 60);
+  let s = 0;
+  sim = setInterval(() => {
+    if (!nav || nav.line !== line || s >= line.length) return simulate(false);
+    s = Math.min(line.length, s + step);
+    const { coord } = pointAt(line, s);
+    onFix({ coords: { latitude: coord[1], longitude: coord[0] } });
+  }, 1000);
+}
+function endNav() {
+  nav = null;
+  show($("arrive"), false);
+  simulate(false);
+  placeMe();
+  if (current) setAhead(map, current.coords);
+  showNavBar(false);
+  // Back to the flat, north-up map of the whole route (and drop the follow view's padding, which the map keeps)
+  map.setPadding({ top: 0, bottom: 0, left: 0, right: 0 });
+  const camera = { bearing: 0, pitch: 0, duration: reduceMotion ? 0 : 900 };
+  if (current) map.fitBounds(boundsOf(current.coords), { ...camera, padding: { ...ROUTE_PADDING, top: plan.getBoundingClientRect().bottom + 30 } });
+  else map.easeTo({ ...camera, ...(fix && { center: [fix.lon, fix.lat], zoom: 14 }) }); // the first view: where I am
+  updateCompass();
+}
+// Done after arriving: back to the first screen (empty search, no route, the map at where I am).
+// The × while riding keeps the route, so the ride can be started again.
+function finishNav() {
+  current = null;
+  alt = null;
+  handoff.setRoute(null);
+  setRoute(map, []);
+  setReady(false);
+  $("plan-from").value = "";
+  $("plan-to").value = "";
+  endNav();
+}
+const clock = (t) => new Date(t).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" });
+function updateNav(refit) {
+  if (!nav) return;
+  const { line } = nav;
+  if (fix) nav.s = nearestOnLine(line, [fix.lon, fix.lat]).s;
+  const left = Math.max(0, line.length - nav.s);
+  $("nav-left").textContent = left < 10_000 ? (left / 1000).toFixed(1) : Math.round(left / 1000).toLocaleString("ja-JP");
+  $("nav-eta").textContent = clock(Date.now() + (nav.time * left) / Math.max(1, line.length) * 1000);
+  $("nav-bar").style.width = `${((nav.s / Math.max(1, line.length)) * 100).toFixed(1)}%`;
+  setAhead(map, left > 1 ? slice(line, nav.s, line.length) : []);
+  // Arrived: within 50 m of the end along the route, or 60 m from the goal itself
+  if (!nav.arrived && fix && (left <= 50 || distance([fix.lon, fix.lat], line.coords[line.coords.length - 1]) <= 60)) arrive();
+  // The way I'm heading: the route 40 m ahead (GPS heading wobbles)
+  const a = pointAt(line, nav.s);
+  const b = pointAt(line, Math.min(line.length, nav.s + 40), a.i);
+  const heading = left > 1 ? bearing(a.coord, b.coord) : (nav.heading ?? map.getBearing());
+  nav.heading = heading;
+  // Follow me, tilted, with the way ahead pointing up
+  if (!nav.follow || !fix) return;
+  map.easeTo({
+    center: [fix.lon, fix.lat],
+    bearing: heading,
+    pitch: NAV_PITCH,
+    zoom: refit ? NAV_ZOOM : map.getZoom(),
+    // Me in the lower part of the screen so more of the way ahead shows
+    padding: { top: Math.round(innerHeight * 0.45), bottom: 40, left: 0, right: 0 },
+    duration: reduceMotion ? 0 : refit ? 1400 : 1000,
+    // Steady between fixes; the default ease only when entering. (Passing easing: undefined breaks MapLibre's animation)
+    ...(refit ? {} : { easing: (t) => t }),
+  });
+}
+map.on("dragstart", () => nav && (nav.follow = false));
+
+// ---- Arrival: the card stays until ended. The confetti plays once, when the screen is actually seen:
+// right away if it is visible, else the next time the phone is looked at (in a pocket the page is hidden) ----
+const hm2 = (ms) => {
+  const m = Math.max(1, Math.round(ms / 60_000));
+  return m < 60 ? `${m}<small>分</small>` : `${Math.floor(m / 60)}<small>時間</small>${m % 60}<small>分</small>`;
+};
+function arrive() {
+  nav.arrived = { at: Date.now(), m: nav.line.length, ms: Date.now() - nav.startedAt, shown: false };
+  $("arrive-goal").textContent = nav.goal;
+  $("arrive-km").textContent = (nav.arrived.m / 1000).toFixed(1);
+  $("arrive-time").innerHTML = hm2(nav.arrived.ms);
+  $("arrive-at").textContent = clock(nav.arrived.at);
+  show($("arrive"), true);
+  celebrate();
+}
+function celebrate() {
+  if (!nav?.arrived || nav.arrived.shown || document.visibilityState !== "visible") return;
+  nav.arrived.shown = true;
+  const r = $("arrive-mark").getBoundingClientRect();
+  const css = getComputedStyle(document.documentElement);
+  const colors = ["--route", "--sev-turn", "--sev-sharp", "--text"].map((v) => css.getPropertyValue(v).trim()).concat("#0d8a4e", "#f2c230");
+  confetti($("confetti"), [r.left + r.width / 2, r.top + r.height / 2], colors);
+  navigator.vibrate?.([30, 60, 30]);
+}
+document.addEventListener("visibilitychange", celebrate);
+$("arrive-end").addEventListener("click", finishNav);
+$("nav-main").addEventListener("click", () => {
+  showNavBar(false);
+  openPlan(true);
+});
+$("nav-end").addEventListener("click", endNav);
 
 map.on("load", () => {
   addRoute(map, current?.coords ?? [], pal, getComputedStyle(document.documentElement).getPropertyValue("--route").trim());

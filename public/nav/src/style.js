@@ -128,6 +128,8 @@ export function addRoute(map, coords, pal, color) {
   const before = "place-town";
   const layout = { "line-cap": "round", "line-join": "round" };
   map.addLayer({ id: "route-casing", type: "line", source: "route", layout, paint: { "line-color": pal.casing, "line-width": routeWidth(4) } }, before);
+  // The whole route in grey under the part still ahead in orange; while navigating, what's behind shows grey
+  map.addLayer({ id: "route-passed", type: "line", source: "route", layout, paint: { "line-color": pal.passed, "line-width": routeWidth(0) } }, before);
   map.addLayer({ id: "route-ahead", type: "line", source: "route-ahead", layout, paint: { "line-color": color, "line-width": routeWidth(0) } }, before);
   map.addLayer({
     id: "route-ends", type: "circle", source: "route-ends",
@@ -138,6 +140,11 @@ export function addRoute(map, coords, pal, color) {
       "circle-stroke-width": ["interpolate", ["linear"], ["zoom"], 8, 2, 14, 3],
     },
   }, before);
+}
+
+/** Redraws only the part still ahead (navigating); the rest of the route shows grey */
+export function setAhead(map, coords) {
+  map.getSource("route-ahead")?.setData(lineOf(coords));
 }
 
 /** Replaces the drawn route (after addRoute) */

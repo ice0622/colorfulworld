@@ -5,7 +5,7 @@
 
 import { distance } from "./geo.js";
 
-const NOMINATIM = "https://nominatim.openstreetmap.org/search";
+const NOMINATIM = "https://nominatim.openstreetmap.org";
 const VALHALLA = "https://valhalla1.openstreetmap.de/route";
 const NOMINATIM_GAP = 1100; // Nominatim allows 1 request per second
 
@@ -26,13 +26,24 @@ export function parseLatLon(q) {
 // ISO 3166-2 JP-01..47 -> prefecture (Nominatim leaves Tokyo's out of the address)
 const PREFS = "北海道 青森県 岩手県 宮城県 秋田県 山形県 福島県 茨城県 栃木県 群馬県 埼玉県 千葉県 東京都 神奈川県 新潟県 富山県 石川県 福井県 山梨県 長野県 岐阜県 静岡県 愛知県 三重県 滋賀県 京都府 大阪府 兵庫県 奈良県 和歌山県 鳥取県 島根県 岡山県 広島県 山口県 徳島県 香川県 愛媛県 高知県 福岡県 佐賀県 長崎県 熊本県 大分県 宮崎県 鹿児島県 沖縄県".split(" ");
 
-async function nominatim(params, { headers, signal }) {
+async function nominatim(path, params, { headers, signal }) {
   const wait = lastNominatim + NOMINATIM_GAP - Date.now();
   if (wait > 0) await sleep(wait);
   lastNominatim = Date.now();
-  const res = await fetch(`${NOMINATIM}?${new URLSearchParams({ format: "jsonv2", countrycodes: "jp", "accept-language": "ja", ...params })}`, { headers, signal });
+  const res = await fetch(`${NOMINATIM}/${path}?${new URLSearchParams({ format: "jsonv2", "accept-language": "ja", ...params })}`, { headers, signal });
   if (!res.ok) throw new Error(`地名探しのサービスが ${res.status} を返しました`);
   return res.json();
+}
+
+// Municipality of a Nominatim address ("日田市", "世田谷区")
+const townIn = (a) => a.city ?? a.town ?? a.village ?? a.county;
+
+/** Nominatim reverse hit -> municipality name, or "" */
+export const townOf = (hit) => townIn(hit?.address ?? {}) ?? "";
+
+/** Municipality at { lat, lon } ("日田市"), or "" outside one. opts: { headers, signal } */
+export async function townAt({ lat, lon }, opts = {}) {
+  return townOf(await nominatim("reverse", { lat: String(lat), lon: String(lon), zoom: "10" }, opts));
 }
 
 /**
@@ -46,7 +57,7 @@ export function toPlaces(hits) {
     let name = h.name || h.display_name.split(",")[0].trim();
     if (h.category === "railway" && !name.endsWith("駅")) name += "駅";
     const pref = PREFS[Number(/^JP-(\d+)$/.exec(a["ISO3166-2-lvl4"] ?? "")?.[1]) - 1] ?? a.province ?? a.state;
-    const town = a.city ?? a.town ?? a.village ?? a.county;
+    const town = townIn(a);
     const area = [town !== name ? town : null, pref].filter(Boolean).join("・");
     const p = { lat: Number(h.lat), lon: Number(h.lon), name, area, label: area ? `${name}（${area}）` : name };
     if (!out.some((o) => o.name === p.name && distance([o.lon, o.lat], [p.lon, p.lat]) < 1000)) out.push(p);
@@ -63,11 +74,11 @@ export function toPlaces(hits) {
 export async function findPlaces(q, { near, wide = false, limit = 5, headers, signal } = {}) {
   const ll = parseLatLon(q);
   if (ll) return [{ ...ll, name: q.trim(), area: "", label: q.trim() }];
-  const base = { q, limit: String(limit), addressdetails: "1" };
+  const base = { q, limit: String(limit), addressdetails: "1", countrycodes: "jp" };
   const hits = near
-    ? await nominatim({ ...base, viewbox: [near.lon - 1.6, near.lat + 1.3, near.lon + 1.6, near.lat - 1.3].join(",") }, { headers, signal })
+    ? await nominatim("search", { ...base, viewbox: [near.lon - 1.6, near.lat + 1.3, near.lon + 1.6, near.lat - 1.3].join(",") }, { headers, signal })
     : [];
-  if (!near || wide || !hits.length) hits.push(...(await nominatim(base, { headers, signal })));
+  if (!near || wide || !hits.length) hits.push(...(await nominatim("search", base, { headers, signal })));
   const places = toPlaces(hits);
   if (!places.length) throw new Error(`見つかりません：${q}`);
   if (near) {
