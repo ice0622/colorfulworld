@@ -341,9 +341,11 @@ async function drawRoute(from, to) {
 }
 
 // A search goes straight to the nearest match; the others are one tap away ("他の候補")
+let goAfterPick = false; // the go button was pressed while choosing: start the ride to the selected one
 plan.addEventListener("submit", async (e) => {
   e.preventDefault();
-  if ("busy" in goBtn.dataset || picking) return;
+  if (picking) return (goAfterPick = true), picking.confirm();
+  if ("busy" in goBtn.dataset) return;
   if ("ready" in goBtn.dataset) return handoff.start(); // the ride starts once the watch has it (onDone)
   const fromQ = $("plan-from").value.trim();
   const toQ = $("plan-to").value.trim();
@@ -369,14 +371,20 @@ altBtn.addEventListener("click", async () => {
     const places = await findPlaces(alt.q, { near: alt.from, wide: true });
     delete altBtn.dataset.busy;
     const to = await pick(places, alt.from, "to", alt.to);
-    if (distance(ll(to), ll(alt.to)) < 50) return;
-    altBtn.dataset.busy = "";
-    alt.to = to;
-    await drawRoute(alt.from, to);
+    const start = goAfterPick;
+    if (distance(ll(to), ll(alt.to)) >= 50) {
+      altBtn.dataset.busy = "";
+      if (start) goBtn.dataset.busy = "";
+      alt.to = to;
+      await drawRoute(alt.from, to);
+    }
+    if (start) handoff.start();
   } catch (err) {
     if (err !== CANCEL) toast("経路を引けませんでした", { body: err.message });
   } finally {
+    goAfterPick = false;
     delete altBtn.dataset.busy;
+    delete goBtn.dataset.busy;
   }
 });
 
