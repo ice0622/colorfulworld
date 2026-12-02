@@ -171,3 +171,104 @@ export function nearestOnLine(line, p, from = -Infinity, to = Infinity) {
   }
   return best;
 }
+
+/**
+ * Fast distance (m) to the route for many points: the route sampled every `step` m, binned in a grid of `cell` m.
+ * Off by at most step/2; points farther than `cell` get Infinity. Returns (lon, lat) => d.
+ */
+export function routeDistance(coords, cell, step = 20) {
+  const lat0 = coords.reduce((s, c) => s + c[1], 0) / coords.length;
+  const kx = 111320 * Math.cos(toRad(lat0));
+  const ky = 110540;
+  const grid = new Map();
+  for (const [lon, lat] of resample(coords, step)) {
+    const x = lon * kx;
+    const y = lat * ky;
+    const k = `${Math.floor(x / cell)},${Math.floor(y / cell)}`;
+    if (!grid.has(k)) grid.set(k, []);
+    grid.get(k).push(x, y);
+  }
+  return (lon, lat) => {
+    const x = lon * kx;
+    const y = lat * ky;
+    const cx = Math.floor(x / cell);
+    const cy = Math.floor(y / cell);
+    let best = Infinity;
+    for (let i = -1; i <= 1; i++) {
+      for (let j = -1; j <= 1; j++) {
+        const pts = grid.get(`${cx + i},${cy + j}`);
+        if (pts) for (let k = 0; k < pts.length; k += 2) best = Math.min(best, (pts[k] - x) ** 2 + (pts[k + 1] - y) ** 2);
+      }
+    }
+    return Math.sqrt(best);
+  };
+}
+
+/** Nearest distance (m) of a polyline to the route, given dist from routeDistance; long segments are sampled every `step` m */
+export function lineDistance(dist, line, step = 20) {
+  let d = Infinity;
+  for (let i = 0; i < line.length && d > 0; i++) {
+    d = Math.min(d, dist(line[i][0], line[i][1]));
+    if (i === 0) continue;
+    const [ax, ay] = line[i - 1];
+    const [bx, by] = line[i];
+    const n = Math.floor(distance(line[i - 1], line[i]) / step);
+    for (let j = 1; j <= n; j++) d = Math.min(d, dist(ax + ((bx - ax) * j) / (n + 1), ay + ((by - ay) * j) / (n + 1)));
+  }
+  return d;
+}
+
+/**
+ * Grid index of polyline segments (cell m), for nearest-point queries near the lines.
+ * lines: measured lines (measure()). nearest(p) -> { d, s, k } like nearestOnLine, k = which line.
+ * Only segments in the 3x3 cells around p are tried, so a point farther than `cell` m from every line gets d = Infinity.
+ */
+export function lineIndex(lines, cell = 50) {
+  const all = lines.flatMap((l) => l.coords);
+  const lat0 = all.reduce((s, c) => s + c[1], 0) / Math.max(1, all.length);
+  const kx = 111320 * Math.cos(toRad(lat0));
+  const ky = 110540;
+  const grid = new Map();
+  lines.forEach((l, k) => {
+    for (let i = 0; i < l.coords.length - 1; i++) {
+      const [ax, ay] = l.coords[i];
+      const [bx, by] = l.coords[i + 1];
+      const x0 = Math.floor((Math.min(ax, bx) * kx) / cell);
+      const x1 = Math.floor((Math.max(ax, bx) * kx) / cell);
+      const y0 = Math.floor((Math.min(ay, by) * ky) / cell);
+      const y1 = Math.floor((Math.max(ay, by) * ky) / cell);
+      for (let x = x0; x <= x1; x++) {
+        for (let y = y0; y <= y1; y++) {
+          const key = `${x},${y}`;
+          if (!grid.has(key)) grid.set(key, []);
+          grid.get(key).push(k, i);
+        }
+      }
+    }
+  });
+  const nearest = (p) => {
+    const cx = Math.floor((p[0] * kx) / cell);
+    const cy = Math.floor((p[1] * ky) / cell);
+    let best = { s: 0, d: Infinity, k: -1 };
+    for (let gx = cx - 1; gx <= cx + 1; gx++) {
+      for (let gy = cy - 1; gy <= cy + 1; gy++) {
+        const segs = grid.get(`${gx},${gy}`);
+        if (!segs) continue;
+        for (let j = 0; j < segs.length; j += 2) {
+          const { coords, cum } = lines[segs[j]];
+          const i = segs[j + 1];
+          const ax = (coords[i][0] - p[0]) * kx;
+          const ay = (coords[i][1] - p[1]) * ky;
+          const dx = (coords[i + 1][0] - coords[i][0]) * kx;
+          const dy = (coords[i + 1][1] - coords[i][1]) * ky;
+          const len2 = dx * dx + dy * dy;
+          const t = len2 > 0 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len2)) : 0;
+          const d = Math.hypot(ax + dx * t, ay + dy * t);
+          if (d < best.d) best = { s: cum[i] + t * (cum[i + 1] - cum[i]), d, k: segs[j] };
+        }
+      }
+    }
+    return best;
+  };
+  return { nearest };
+}

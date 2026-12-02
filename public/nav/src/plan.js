@@ -4,7 +4,7 @@
 //
 // Speed: cap at sqrt(A_LAT*R) from curve radius R so lateral acceleration stays under A_LAT.
 // Then smooth the caps forward/backward so braking (A_BRAKE) and acceleration (A_ACC) are not abrupt.
-import { bearing, distance, findCurves, measure, nearestOnLine, pointAt, radiusOf, turn, turnAround, turnProfile } from "./geo.js";
+import { bearing, distance, findCurves, lineIndex, measure, nearestOnLine, pointAt, radiusOf, turn, turnAround, turnProfile } from "./geo.js";
 
 export const STEP = 5; // spacing of speed points (m)
 export const V_MIN = 1.5; // minimum speed so we never stall (m/s)
@@ -133,8 +133,9 @@ export function onRoute(line, network) {
     dirs[a].push(bearing(path[0], away(path[0], path.slice(1))));
     dirs[b].push(bearing(path[path.length - 1], away(path[path.length - 1], path.slice(0, -1).reverse())));
   }
+  const index = lineIndex([line]); // exact within 50m; only nodes within ON_ROUTE matter
   network.nodes.forEach((p, i) => {
-    const n = nearestOnLine(line, p);
+    const n = index.nearest(p);
     if (n.d > ON_ROUTE) return;
     // heading back toward the route start and heading onward (at a turn junction these two differ)
     const here = pointAt(line, n.s).coord;

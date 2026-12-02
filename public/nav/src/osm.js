@@ -1,7 +1,7 @@
 // Roads around a route from OpenStreetMap (Overpass API), turned into side-road stubs / junction turns (branches)
 // and the road network around the route (network), then into the plan for the watch (planFromRoute).
 // Pure apart from fetch, so the browser and Node (scripts/make-plan.mjs etc.) share it.
-import { bearing, distance, measure, nearestOnLine, pointAt, resample, simplify, turn } from "./geo.js";
+import { bearing, distance, lineDistance, lineIndex, measure, nearestOnLine, pointAt, resample, routeDistance, simplify, turn } from "./geo.js";
 import { buildPlan, mergeTurns, routerTurns } from "./plan.js";
 
 // overpass-api.de answers pages on *.vercel.app with 406 and no CORS headers, so browsers move on to the mirrors
@@ -64,14 +64,16 @@ const aroundOf = (coords, tolerance) => simplify(coords, tolerance).flatMap(([lo
 // ---- Side roads and junction turns ----
 
 const ON = 6; // distance (m) within which a point counts as on the route
+export const NEAR = 25; // side roads are looked for among the roads within this distance (m) of the route
 const STUB = 150; // length to cut each side road (m)
 const AWAY = 15; // only lines that leave the route by at least this much (m) count as side roads (excludes lines running along the route)
 // Roads to draw. service (private grounds), track (forest roads) and path (footpaths) are excluded
 const BRANCH_KINDS = "motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link";
 
+const branchWays = (coords) => `way["highway"~"^(${BRANCH_KINDS})$"](around:${NEAR},${aroundOf(coords, 10)});`;
+
 /** Query for roads within 25m of the route */
-export const branchesQuery = (coords) =>
-  `[out:json][timeout:120];way["highway"~"^(${BRANCH_KINDS})$"](around:25,${aroundOf(coords, 10)});(._;>;);out body qt;`;
+export const branchesQuery = (coords) => `[out:json][timeout:120];${branchWays(coords)}(._;>;);out body qt;`;
 
 /**
  * Side roads touching the route, cut STUB meters from each junction, and junction turns.
@@ -87,9 +89,10 @@ export function extractBranches(coords, osm) {
   const ways = osm.elements.filter((e) => e.type === "way");
   const shared = new Map();
   for (const w of ways) for (const id of new Set(w.nodes)) shared.set(id, (shared.get(id) ?? 0) + 1);
+  const index = lineIndex([line]); // exact within 50m, Infinity beyond (every threshold here is smaller)
   const near = new Map(); // nearest route position for each node
   const nearOf = (id) => {
-    if (!near.has(id)) near.set(id, nearestOnLine(line, nodes.get(id)));
+    if (!near.has(id)) near.set(id, index.nearest(nodes.get(id)));
     return near.get(id);
   };
   const isJunction = (id) => nodes.has(id) && nearOf(id).d < ON && shared.get(id) >= 2;
@@ -107,7 +110,7 @@ export function extractBranches(coords, osm) {
         const t = (STUB - len) / d;
         const a = out[out.length - 1];
         out.push([a[0] + (p[0] - a[0]) * t, a[1] + (p[1] - a[1]) * t]);
-        far = Math.max(far, nearestOnLine(line, out[out.length - 1]).d);
+        far = Math.max(far, index.nearest(out[out.length - 1]).d);
         break;
       }
       out.push(p);
@@ -152,7 +155,11 @@ export function extractBranches(coords, osm) {
 
 // ---- Road network around the route ----
 
-export const CORRIDOR = 1000; // how far each side of the route to include roads (m)
+// How far each side of the route to include roads (m): half the route length, kept within these bounds.
+// Minor roads (unclassified/residential) are the bulk of a town's roads, so they get a narrower band.
+export const CORRIDOR = 1000;
+export const CORRIDOR_MIN = 300;
+export const MINOR_CORRIDOR = 300;
 const TOLERANCE = 3; // tolerance when thinning road shapes (m)
 // Road classes. The watch estimates travel time by index in this order (NETWORK_SPEEDS in src/plan.js)
 export const CLASSES = [
@@ -163,13 +170,40 @@ export const CLASSES = [
   ["unclassified"],
   ["residential", "living_street"],
 ];
-const NETWORK_KINDS = CLASSES.flat().join("|");
+const MAJOR_KINDS = CLASSES.slice(0, 4).flat().join("|");
+const MINOR_KINDS = CLASSES.slice(4).flat().join("|");
+const DRIVE = `["access"!~"^(no|private)$"]["motor_vehicle"!~"^(no|private)$"]`;
+const NO_ENTRY = /^(no|private)$/;
+/** Same rule as DRIVE, for ways already fetched (the single plan query also brings private roads near the route) */
+const drivable = (t = {}) => !NO_ENTRY.test(t.access ?? "") && !NO_ENTRY.test(t.motor_vehicle ?? "");
 
-/** Query for drivable roads within CORRIDOR meters of the route (service, track, footpaths and access=no/private excluded) */
-export const networkQuery = (coords) =>
-  `[out:json][timeout:180];` +
-  `way["highway"~"^(${NETWORK_KINDS})$"]["access"!~"^(no|private)$"]["motor_vehicle"!~"^(no|private)$"](around:${CORRIDOR},${aroundOf(coords, 30)});` +
-  `(._;>;);out body qt;`;
+/** Corridor half-widths (m) for this route: { major, minor } */
+export function corridorOf(coords) {
+  const major = Math.round(Math.min(CORRIDOR, Math.max(CORRIDOR_MIN, measure(coords).length / 2)));
+  return { major, minor: Math.min(MINOR_CORRIDOR, major) };
+}
+
+/**
+ * The same choice as planQuery, for roads already at hand (src/roads.js): { keep(kind, noEntry, d), reach }.
+ * kind is the index in CLASSES.flat(); d the way's distance (m) from the route
+ */
+export function corridorKeep(coords) {
+  const { major, minor } = corridorOf(coords);
+  const majorKinds = CLASSES.slice(0, 4).flat().length;
+  return { keep: (kind, noEntry, d) => d <= NEAR || (!noEntry && d <= (kind < majorKinds ? major : minor)), reach: major };
+}
+
+const networkWays = (coords) => {
+  const { major, minor } = corridorOf(coords);
+  const around = aroundOf(coords, 30);
+  return `way["highway"~"^(${MAJOR_KINDS})$"]${DRIVE}(around:${major},${around});way["highway"~"^(${MINOR_KINDS})$"]${DRIVE}(around:${minor},${around});`;
+};
+
+/** Query for drivable roads around the route (service, track, footpaths and access=no/private excluded) */
+export const networkQuery = (coords) => `[out:json][timeout:180];(${networkWays(coords)});(._;>;);out body qt;`;
+
+/** One query for both: the network roads plus every road within 25m (side roads). Overpass waits are per query, so one beats two */
+export const planQuery = (coords) => `[out:json][timeout:180];(${networkWays(coords)}${branchWays(coords)});(._;>;);out body qt;`;
 
 // oneway: 1 = only along the way (OSM node order), -1 = only against it, 0 = both
 function onewayOf(t) {
@@ -190,7 +224,7 @@ function onewayOf(t) {
 export function extractNetwork(osm) {
   const coord = new Map();
   for (const e of osm.elements) if (e.type === "node") coord.set(e.id, [e.lon, e.lat]);
-  const ways = osm.elements.filter((e) => e.type === "way" && e.nodes.every((id) => coord.has(id)));
+  const ways = osm.elements.filter((e) => e.type === "way" && drivable(e.tags) && e.nodes.every((id) => coord.has(id)));
 
   // Split at nodes shared by 2 or more ways (junctions) and at way ends
   const uses = new Map();
@@ -254,8 +288,9 @@ export function fitOf(coords, osm) {
     .map((w) => w.nodes.map((id) => at.get(id)).filter(Boolean))
     .filter((c) => c.length >= 2)
     .map(measure);
+  const index = lineIndex(roads);
   const samples = resample(coords, 20);
-  const near = samples.filter((p) => roads.some((r) => nearestOnLine(r, p).d <= FIT)).length;
+  const near = samples.filter((p) => index.nearest(p).d <= FIT).length;
   return near / samples.length;
 }
 
@@ -274,26 +309,41 @@ export function startClashes(coords) {
 }
 
 /**
- * Route -> the plan for the watch, fetching the roads around it from Overpass (two queries; the network one can take a minute).
+ * The ways within `dist` m of the route (all nodes kept). extractBranches and fitOf compare every node with the
+ * whole route, so they get only these; handing them the whole corridor took seconds on a 100km route
+ */
+export function nearWays(coords, osm, dist = NEAR) {
+  const at = new Map();
+  for (const e of osm.elements) if (e.type === "node") at.set(e.id, [e.lon, e.lat]);
+  const d = routeDistance(coords, Math.max(dist, 50));
+  const keep = (w) => {
+    const line = w.nodes.map((id) => at.get(id)).filter(Boolean);
+    return line.length > 0 && lineDistance(d, line) <= dist;
+  };
+  return { elements: osm.elements.filter((e) => e.type !== "way" || keep(e)) };
+}
+
+/**
+ * Route -> the plan for the watch, fetching the roads around it from Overpass in one query (planQuery).
+ * Side roads come from the same answer: extractBranches only looks at nodes within ON m of the route, and every way
+ * touching one lies within the 25m clause, so the wider roads change nothing there.
  * route: { name, coords, turns } where turns are the planner's [{ coord, dir }] (router.js route or a GPX from scripts/route.mjs).
- * opts: { headers, signal, onStatus(text), onStage(i) at each step (0 branches, 1 network, 2 build), fetchOsm(kind, query) to replace the fetch (Node's cache) }.
+ * opts: { headers, signal, onStatus(text), onStage(i) at each step (0 fetch, 1 build), fetchOsm(kind, query) to replace the fetch (Node's cache) }.
  * Returns { plan, report } where report feeds planWarnings.
  */
 export async function planFromRoute({ name, coords, turns: wpts = [] }, opts = {}) {
   const { onStatus, onStage } = opts;
   const fetchOsm = opts.fetchOsm ?? ((kind, q) => overpass(q, opts));
   onStage?.(0);
-  onStatus?.("交差点の脇道を集めています（1/2）");
-  const near = await fetchOsm("branches", branchesQuery(coords));
+  onStatus?.("まわりの道を集めています");
+  const osm = await fetchOsm("osm", planQuery(coords));
   onStage?.(1);
-  onStatus?.("まわりの道の網を集めています（2/2）。長い道すじだと 1 分ほど");
-  const around = await fetchOsm("network", networkQuery(coords));
-  onStage?.(2);
   onStatus?.("計画を計算しています");
+  const near = nearWays(coords, osm);
   const { branches, turns: junction } = extractBranches(coords, near);
   const router = routerTurns(coords, wpts);
   const turns = mergeTurns(router, junction);
-  const { nodes, edges } = extractNetwork(around);
+  const { nodes, edges } = extractNetwork(osm);
   const plan = buildPlan({ name, coords, turns, branches, network: { nodes, edges } });
   const report = { wpts: wpts.length, router: router.length, added: turns.length - router.length, fit: fitOf(coords, near), clashes: startClashes(coords) };
   return { plan, report };

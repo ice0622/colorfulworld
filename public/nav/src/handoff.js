@@ -6,12 +6,13 @@
 // In a plain browser the ring saves the plan as a file instead (send it with projects/wear-nav/scripts/watch.sh plan).
 //
 // Two kinds of progress, kept apart (DESIGN.md "進みの見せ方"):
-// - the work goes by stages (branches, network, build, send). A finished stage's result is kept for the route;
+// - the work goes by stages (fetch, build, send). A finished stage's result is kept for the route;
 //   stopping drops only the request in flight, and going on restarts that stage from its start.
 // - the ring only moves forward. Stopping holds it where it is (the floor); going on creeps on from there
 //   while the work catches up. It closes only when the watch has the plan.
 
-import { overpass, planFromRoute, planWarnings } from "./osm.js";
+import { corridorKeep, overpass, planFromRoute, planWarnings } from "./osm.js";
+import { openRoads, rangeReader, roadsNear } from "./roads.js";
 import { distance } from "./geo.js";
 
 // On localhost the road collection and the watch are mocked, so the whole flow (ring, stop, check) can be watched
@@ -24,18 +25,34 @@ const wait = (ms, signal) =>
     signal?.addEventListener("abort", () => (clearTimeout(t), reject(new DOMException("aborted", "AbortError"))), { once: true });
   });
 
+// Our own road data (scripts/build-roads.py), read in parts. Routes it does not cover fall back to Overpass
+const ROADS_URL = new URL("roads/kyushu.roads", document.baseURI).href; // baseURI: the site page sets <base href="/nav/">
+let roadsOpen = null;
+
+/** Roads around the route from our own data, or null when it is missing or does not cover the route */
+async function fromRoads(coords) {
+  try {
+    roadsOpen ??= openRoads(rangeReader(ROADS_URL));
+    const roads = await roadsOpen;
+    const { osm, stats } = await roadsNear(roads, coords, corridorKeep(coords));
+    return stats.tiles === 0 ? null : osm;
+  } catch (err) {
+    roadsOpen = null;
+    console.warn("handoff: 道のデータを読めないので Overpass にします", err);
+    return null;
+  }
+}
+
 /** Stand-in for overpass: a pause per query */
-const mockOverpass = (kind, signal) => wait(kind === "branches" ? 1500 : 2500, signal).then(() => ({ elements: [] }));
+const mockOverpass = (kind, signal) => wait(2500, signal).then(() => ({ elements: [] }));
 
 /** Stand-in for planFromRoute: walks the same stages through fetchOsm (so kept stages are skipped) */
 async function mockPlanFromRoute({ name, coords }, { signal, onStage, fetchOsm }) {
   let m = 0;
   for (let i = 1; i < coords.length; i++) m += distance(coords[i - 1], coords[i]);
   onStage?.(0);
-  await fetchOsm("branches");
+  await fetchOsm("osm");
   onStage?.(1);
-  await fetchOsm("network");
-  onStage?.(2);
   await wait(500, signal);
   const kinds = [...Array(6).fill("turn"), ...Array(2).fill("hair"), ...Array(9).fill("sharp")];
   const plan = { v: 1, name, route: coords, time: [0, (m / 1000 / 40) * 3600], maneuvers: kinds.map((kind) => ({ kind })), branches: [] };
@@ -56,14 +73,14 @@ const show = (el, on) => (on ? (el.dataset.show = "") : delete el.dataset.show);
 const fileName = (name) => `${name.replace(/[\\/:*?"<>|\s]+/g, "")}.json`;
 const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-// Ring segments [start, length, time constant s]: branches, network, build, send.
+// Ring segments [start, length, time constant s]: fetch, build, send.
 // Inside a step the real progress is unknown, so the ring creeps toward the step's end and never reaches it.
 const SEG = [
-  [0, 0.3, 4],
-  [0.3, 0.45, 15],
+  [0, 0.75, 15],
   [0.75, 0.1, 1],
   [0.85, 0.15, 1.5],
 ];
+const SEND = SEG.at(-1);
 const R = 78;
 const C = 2 * Math.PI * R;
 
@@ -116,10 +133,10 @@ export function createHandoff({ toast, onOpen, onDone }) {
   const lines = [...icon.querySelectorAll("line")];
   const watch = typeof window.Watch?.send === "function" ? window.Watch : MOCK ? mockWatch : null;
   const native = !!watch;
-  if (MOCK && watch === mockWatch) console.info("handoff: 手元なので、道を集める所と時計をモックにしています（?real で本物）");
+  if (MOCK && watch === mockWatch) console.info("handoff: 手元なので時計をモックにしています。道は roads/ のデータ、ないときはモック（?real で本物）");
 
   let route = null; // { name, coords, turns }
-  let job = null; // { route, abort, memo: { branches?, network? }, stage, stageAt, plan?, warnings? }
+  let job = null; // { route, abort, memo: { osm? }, stage, stageAt, plan?, warnings? }
   let phase = "idle"; // idle | work | paused | send | done
   let failed = false; // paused by a failure, not by a press
   let sendId = null;
@@ -177,11 +194,15 @@ export function createHandoff({ toast, onOpen, onDone }) {
     const onStatus = (t) => job === me && /待って/.test(t) && setStatus(t);
     renderPlan();
     try {
-      const { plan, report } = await (MOCK ? mockPlanFromRoute : planFromRoute)(route, {
+      const roads = memo.osm ? null : await fromRoads(route.coords);
+      if (job !== me) return;
+      // On localhost without our data, the whole build is a stand-in (Overpass is not asked)
+      const real = roads || memo.osm?.elements.length || !MOCK;
+      const { plan, report } = await (real ? planFromRoute : mockPlanFromRoute)(route, {
         signal: abort.signal,
         onStage: (i) => job === me && ((me.stage = i), (me.stageAt = performance.now())),
         onStatus,
-        fetchOsm: async (kind, q) => (memo[kind] ??= await (MOCK ? mockOverpass(kind, abort.signal) : overpass(q, { signal: abort.signal, onStatus }))),
+        fetchOsm: async (kind, q) => (memo[kind] ??= roads ?? (await (MOCK ? mockOverpass(kind, abort.signal) : overpass(q, { signal: abort.signal, onStatus })))),
       });
       if (job !== me) return;
       me.plan = plan;
@@ -243,8 +264,8 @@ export function createHandoff({ toast, onOpen, onDone }) {
     if (phase === "idle") return 0;
     if (phase === "done") return 1;
     if (phase === "paused") return floor;
-    if (phase === "send") return acked ? 1 : creep(SEG[3], now - sendAt);
-    if (job?.plan) return Math.max(floor, SEG[3][0]);
+    if (phase === "send") return acked ? 1 : creep(SEND, now - sendAt);
+    if (job?.plan) return Math.max(floor, SEND[0]);
     return creep(SEG[job?.stage ?? 0], now - (job?.stageAt ?? now));
   }
 
@@ -287,7 +308,7 @@ export function createHandoff({ toast, onOpen, onDone }) {
     const tau = t < shown ? 120 : phase === "done" || (phase === "send" && acked) ? 260 : 450;
     shown += (t - shown) * (1 - Math.exp(-dt / tau));
     if (calm()) shown = t;
-    if (phase === "work" && job?.plan && shown > SEG[3][0] - 0.01) send();
+    if (phase === "work" && job?.plan && shown > SEND[0] - 0.01) send();
     if (phase === "send" && acked && shown > 0.995) {
       shown = 1;
       setPhase("done");
