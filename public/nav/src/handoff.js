@@ -14,6 +14,7 @@
 import { corridorKeep, overpass, planFromRoute, planWarnings } from "./osm.js";
 import { openRoads, rangeReader, roadsNear } from "./roads.js";
 import { distance } from "./geo.js";
+import { mockWatch, watchApi } from "./link.js";
 
 // On localhost the road collection and the watch are mocked, so the whole flow (ring, stop, check) can be watched
 // without Overpass or a phone. Add ?real to the URL to use the real ones.
@@ -58,15 +59,6 @@ async function mockPlanFromRoute({ name, coords }, { signal, onStage, fetchOsm }
   const plan = { v: 1, name, route: coords, time: [0, (m / 1000 / 40) * 3600], maneuvers: kinds.map((kind) => ({ kind })), branches: [] };
   return { plan, report: { wpts: 1, router: 1, fit: 1, clashes: [] } };
 }
-
-/** Stand-in for the phone app's window.Watch: answers "saved" after a moment */
-const mockWatch = {
-  send() {
-    const id = `mock-${Date.now()}`;
-    setTimeout(() => window.dispatchEvent(new CustomEvent("watchresult", { detail: { id, ok: true, held: false } })), 1500);
-    return id;
-  },
-};
 
 const $ = (id) => document.getElementById(id);
 const show = (el, on) => (on ? (el.dataset.show = "") : delete el.dataset.show);
@@ -131,9 +123,9 @@ export function createHandoff({ toast, onOpen, onDone }) {
   const fill = $("watch-fill");
   const icon = $("watch-icon");
   const lines = [...icon.querySelectorAll("line")];
-  const watch = typeof window.Watch?.send === "function" ? window.Watch : MOCK ? mockWatch : null;
+  const watch = watchApi;
   const native = !!watch;
-  if (MOCK && watch === mockWatch) console.info("handoff: 手元なので時計をモックにしています。道は roads/ のデータ、ないときはモック（?real で本物）");
+  if (watch === mockWatch) console.info("handoff: 手元なので時計をモックにしています（左の切り替えで状態を変える）。道は roads/ のデータ、ないときはモック（?real で本物）");
 
   let route = null; // { name, coords, turns }
   let job = null; // { route, abort, memo: { osm? }, stage, stageAt, plan?, warnings? }

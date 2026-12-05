@@ -6,6 +6,7 @@
 //   ?perf       ... show the GPU name and frame rate at bottom left (to check the GPU is used on PC/phone)
 import { bearing, distance, measure, nearestOnLine, pointAt, slice } from "./geo.js";
 import { createHandoff } from "./handoff.js";
+import { createLink } from "./link.js";
 import { findPlaces, parseLatLon, route as findRoute, townAt } from "./router.js";
 import { addRoute, buildStyle, PALETTES, setAhead, setRoute } from "./style.js";
 import { toast } from "./toast.js";
@@ -55,8 +56,11 @@ map.on("error", (e) => {
 // ---- Plan for the watch (opened by the go button once a route is drawn) ----
 const handoff = createHandoff({ toast, onOpen: () => openPlan(false), onDone: () => current && startNav() });
 
+// ---- Watch badge: always on the screen (above the locate button) ----
+createLink();
+
 // Buttons shown when nothing else (choosing among candidates) has the screen
-const idle = [$("locate")];
+const idle = [$("locate"), $("link")];
 function showIdle(on) {
   for (const el of idle) show(el, on);
   if (!on) handoff.close();

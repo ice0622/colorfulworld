@@ -90,9 +90,33 @@
   .fab { position: fixed; z-index: 2; right: var(--gutter); width: 52px; height: 52px; border-radius: 16px; display: grid; place-items: center; color: var(--text); }
   .fab svg { width: 24px; height: 24px; }
   #locate { bottom: calc(var(--gutter) + var(--safe-b)); }
-  #compass { bottom: calc(var(--gutter) + var(--safe-b) + 52px + 12px); }
+  #link { bottom: calc(var(--gutter) + var(--safe-b) + 52px + 12px); }
+  #compass { bottom: calc(var(--gutter) + var(--safe-b) + (52px + 12px) * 2); }
   #compass:not([data-show]) { transform: scale(0.9); }
   #compass svg { transform: rotate(var(--bearing, 0deg)); }
+
+  /* ---- Watch badge (src/link.js): the link to the watch as an icon; pressing does the fix when there is one ---- */
+  .link[hidden] { display: none; }
+  .link svg { width: 24px; height: 24px; }
+  .link[aria-disabled] { cursor: default; }
+  .link[aria-disabled]:active { transform: none; }
+  .link .link-fill { fill: currentColor; stroke-width: 1.2; }
+  .link .link-slash { stroke: var(--sev-hair); }
+  .link .link-cut { stroke: var(--panel); stroke-width: 5.4; } /* a gap around the slash so it reads over the icon */
+  .link[data-state="checking"], .link[data-state="away"], .link[data-state="btoff"] { color: var(--muted); }
+  .link[data-state="checking"] svg { animation: pulse 1s ease-in-out infinite alternate; }
+  /* the same badge at the top of the send sheet, so a failure there can be fixed without closing it */
+  .watch-text .link { position: relative; justify-self: center; width: 44px; height: 32px; border-radius: 10px; display: grid; place-items: center; }
+  .watch-text .link svg { width: 22px; height: 22px; }
+  .watch-text .link:not([data-state]) { color: var(--muted); }
+  /* Localhost only: switch the mocked link */
+  .devlink { position: fixed; z-index: 8; left: var(--gutter); bottom: calc(var(--gutter) + var(--safe-b) + 34px); padding: 3px; border-radius: 12px; display: flex; gap: 2px; font-size: 9px; font-weight: 700; }
+  .devlink button { width: 46px; padding: 4px 0 3px; border-radius: 8px; display: grid; justify-items: center; gap: 2px; color: var(--muted); white-space: nowrap; }
+  .devlink button[data-on] { background: var(--press); color: var(--text); }
+  .devlink svg { width: 16px; height: 16px; }
+  .devlink .link-fill { fill: currentColor; stroke-width: 1.2; }
+  .devlink .link-slash { stroke: var(--sev-hair); }
+  .devlink .link-cut { stroke: var(--panel); stroke-width: 5.4; }
 
   /* ---- Where I am ---- */
   .me-arrow { width: 40px; height: 40px; }
@@ -157,6 +181,7 @@
   .plan-go[data-busy] svg { opacity: 0; }
   .plan-go[data-busy]::after { content: ""; position: absolute; width: 22px; height: 22px; border-radius: 50%; border: 2.5px solid currentColor; border-top-color: transparent; animation: spin 800ms linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes pulse { from { opacity: 0.3; } }
 
   /* ---- Candidates (bottom sheet + numbered pins on the map) ---- */
   .pick {
@@ -266,7 +291,6 @@
   .watch-head { position: relative; padding: 0 48px; }
   .watch-head .pick-close { position: absolute; top: 0; right: 0; }
   .watch-text { min-width: 0; display: grid; padding-top: 6px; text-align: center; }
-  .watch-text svg { justify-self: center; width: 22px; height: 22px; color: var(--muted); }
   .watch-text b { font-size: 17px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .watch-status { margin: 0; padding: 0 10px; font-size: 14px; font-weight: 600; text-align: center; }
   .watch-status:empty { display: none; }
@@ -305,9 +329,9 @@
     .plan-go .go-search { transform: none !important; }
     .plan-go .go-start { transform: rotate(45deg) !important; }
     .plan-go[data-busy]::after { animation: pulse 1s ease-in-out infinite alternate; border-top-color: currentColor; }
-    @keyframes pulse { from { opacity: 0.3; } }
     .ring[data-done] .ring-wave, .ring[data-done] .ring-fill { animation: none; }
     .gate[data-state="wait"] .gate-icon::after { animation: none; }
+    .link[data-state="checking"] svg { animation: none; }
   }
 </style>
 </head>
@@ -358,7 +382,7 @@
 </div>
 <div class="watch panel shy" id="watch" role="dialog" aria-label="時計に送る">
   <div class="watch-head">
-    <div class="watch-text"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5.5"/><path d="M9 7.3L9.8 3h4.4l.8 4.3M9 16.7l.8 4.3h4.4l.8-4.3"/></svg><b id="watch-name"></b></div>
+    <div class="watch-text"><button class="link pressable" data-link><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5.5"/><path d="M9 7.3L9.8 3h4.4l.8 4.3M9 16.7l.8 4.3h4.4l.8-4.3"/></svg></button><b id="watch-name"></b></div>
     <button class="pick-close pressable" id="watch-close" aria-label="閉じる"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   </div>
   <button class="ring" id="watch-send" aria-label="時計に送る">
@@ -371,6 +395,7 @@
   <p class="watch-status" id="watch-status" aria-live="polite"></p>
   <ul class="watch-warn" id="watch-warn"></ul>
 </div>
+<button class="fab panel pressable shy link" id="link" data-link data-show aria-label="時計"></button>
 <button class="fab panel pressable shy" id="locate" aria-label="現在地" data-show><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>
 <div class="gate" id="gate" data-show data-state="wait" role="alertdialog" aria-label="現在地を探しています" aria-describedby="gate-body">
   <span class="gate-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.4"/></svg></span>
